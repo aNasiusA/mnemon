@@ -64,7 +64,7 @@ async function search(query: string, opts: { category?: string; tags?: string[];
 
 function createServer() {
   const server = new McpServer(
-    { name: "mnemon", version: "1.3.0" },
+    { name: "mnemon", version: "1.4.0" },
     {
       instructions:
         "This is the user's central, long-term memory shared across all of their AI tools. " +
