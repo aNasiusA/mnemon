@@ -107,19 +107,28 @@ function copy(text) {
 }
 
 // ---------- client setups
+// VS Code keeps user MCP servers in Copilot's home (~/.copilot/mcp-config.json, "mcpServers"), shared with the
+// Copilot CLI. Older VS Code used <user data>/Code/User/mcp.json ("servers"): only used if that's all there is.
+const copilotFile = () => path.join(process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot"), "mcp-config.json");
+function legacyVsCodeFile() {
+  const base = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
+    : process.platform === "win32" ? process.env.APPDATA : (process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"));
+  return path.join(base, "Code", "User", "mcp.json");
+}
+const useLegacyVsCode = () => !fs.existsSync(copilotFile()) && fs.existsSync(legacyVsCodeFile());
+const httpEntry = (u, k) => ({ type: "http", url: u, headers: { Authorization: `Bearer ${k}` } });
+
 const CLIENTS = {
   vscode: {
     name: "VS Code (GitHub Copilot)",
     aliases: ["copilot", "code", "vs-code", "github-copilot"],
-    snippet: (u, k) => JSON.stringify({ servers: { mnemon: { type: "http", url: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
-    howto: "Command Palette → \"MCP: Open User Configuration\" and paste it, or run: mnemon add vscode",
-    file: () => {
-      const base = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
-        : process.platform === "win32" ? process.env.APPDATA : (process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"));
-      return path.join(base, "Code", "User", "mcp.json");
-    },
-    merge: (cfg, u, k) => ({ ...cfg, servers: { ...cfg.servers, mnemon: { type: "http", url: u, headers: { Authorization: `Bearer ${k}` } } } }),
-    after: "Open Copilot Chat in Agent mode: Mnemon's tools are in the tools menu.",
+    snippet: (u, k) => JSON.stringify({ mcpServers: { mnemon: { ...httpEntry(u, k), tools: ["*"] } } }, null, 2),
+    howto: "Add it to ~/.copilot/mcp-config.json (Command Palette → \"MCP: Open User Configuration\"), or run: mnemon add vscode",
+    file: () => (useLegacyVsCode() ? legacyVsCodeFile() : copilotFile()),
+    merge: (cfg, u, k) => useLegacyVsCode()
+      ? { ...cfg, servers: { ...cfg.servers, mnemon: httpEntry(u, k) } }
+      : { ...cfg, mcpServers: { ...cfg.mcpServers, mnemon: { ...httpEntry(u, k), tools: ["*"] } } },
+    after: "In VS Code, open Copilot Chat in Agent mode: Mnemon's tools are in the tools menu. The Copilot CLI picks it up too.",
   },
   cursor: {
     name: "Cursor",
@@ -279,6 +288,7 @@ const commands = {
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(c.merge(current, cfg.url, cfg.key), null, 2) + "\n", { mode: 0o600 });
+    fs.chmodSync(file, 0o600); // it now holds your key: readable by you only, even if the file already existed
     ok(`Added Mnemon to ${c.name}. ${dim(file)}`);
     console.log(`  ${c.after}`);
   },
