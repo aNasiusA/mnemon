@@ -1,0 +1,9 @@
+{
+  "name": "ai-memory-obsidian-sync",
+  "version": "1.2.0",
+  "description": "Two-way sync between ai-memory and an Obsidian vault folder.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": { "sync": "node sync.mjs", "preview": "node sync.mjs --dry-run" },
+  "dependencies": { "pg": "^8.23.1", "yaml": "^2.9.1" }
+}
