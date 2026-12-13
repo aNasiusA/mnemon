@@ -1,0 +1,244 @@
+# ai-memory
+
+**One long-term memory for all your AI tools. Self-hosted, free, and yours.**
+
+Claude remembers some things. ChatGPT remembers other things. Gemini, Cursor and Claude Code each keep their own scraps. None of them share, and all of it lives on someone else's servers, where you can't really see it, fix it or take it with you.
+
+`ai-memory` is a small [MCP](https://modelcontextprotocol.io) server that gives every AI tool you use **one shared memory**, stored in **your own Postgres database**. It runs serverless on [Neon](https://neon.com)'s free plan, so it costs nothing, and an optional sync turns every memory into a Markdown note in your [Obsidian](https://obsidian.md) vault, where you can read, edit and delete what your AIs know about you.
+
+```
+ Claude Code ─┐                                         ┌─ Obsidian vault (optional)
+ claude.ai ───┤                                         │   AI Memory/
+ Claude app ──┼──► MCP over HTTPS ──► ai-memory ──► Postgres  ├─ About me/
+ Cursor ──────┤      (your API key)   (Neon Function)  (Neon) │  ├─ Preferences/
+ any MCP tool ┘                                         └─ ...  two-way sync every 5 min
+```
+
+## What you get
+
+- **One memory, every tool.** Anything that speaks remote MCP over HTTP can read and write it: Claude Code, claude.ai (web, desktop and mobile), Cursor, VS Code and more.
+- **Tools that use it on their own.** The server tells connected AIs to load your profile at the start of a chat, check memory before answering anything about you, and save new facts without being asked.
+- **Your data, your database.** Memories live in a Postgres table you own. Nothing is sent to any AI company by the server itself: search runs inside Postgres.
+- **Free and serverless.** Runs on Neon's free plan, scales to zero when idle and wakes on the next request. No servers to babysit.
+- **Readable and fixable.** Optional two-way Obsidian sync: every memory is a note. Edit a note and every AI sees the correction. Delete it and they all forget.
+- **Safe by default.** One secret key guards the server, "forget" archives instead of destroying, and the Obsidian sync uses a database login that can't delete anything.
+
+## What it costs: $0
+
+Everything runs within [Neon's Free plan](https://neon.com/pricing) (no credit card needed). Limits as of December 2026:
+
+| Neon Free plan | Limit | What that means here |
+|---|---|---|
+| Postgres storage | **1 GB per project** | About **1.7 KB per memory** including search indexes (measured with 20,000 test memories), so roughly **500,000+ memories**. A heavy user might save a few thousand a year. |
+| Compute | 100 CU-hours per project per month | The database **scales to zero** after 5 idle minutes and wakes on the next request, so a personal memory uses a tiny fraction of this. |
+| Functions | 1M invocations and 10 active capacity-hours per month | Every memory lookup is one invocation. You won't get close. |
+| Network transfer | 5 GB per month | Memory replies are a few KB each. |
+
+Check [neon.com/pricing](https://neon.com/pricing) for current numbers. Search uses Postgres full-text search plus fuzzy (trigram) matching, so it needs no paid embedding API. See [Search](#search) for the trade-off.
+
+## Setup (about 15 minutes)
+
+### Requirements
+
+- **Node.js 22.20+**
+- A free **[Neon account](https://console.neon.tech/signup)**
+- The **Neon CLI**: `npm install -g neon@latest`, then `neon login`
+
+### 1. Get the code
+
+```bash
+git clone https://github.com/aNasiusA/ai-memory.git
+cd ai-memory
+npm install
+```
+
+### 2. Create your Neon project
+
+Neon Functions run in a few regions only: `aws-us-east-1`, `aws-us-east-2`, `aws-eu-central-1` or `aws-ap-southeast-1`. Pick the one closest to you:
+
+```bash
+neon link --project-name ai-memory --region-id aws-eu-central-1 -y
+```
+
+This creates the project and writes its connection details to `.env.local` (git-ignored). If you belong to several Neon organizations, `-y` prints their ids instead: re-run with `--org-id <id>`.
+
+### 3. Create the memory table
+
+```bash
+npm run setup-db
+```
+
+### 4. Create your secret key
+
+```bash
+npm run keygen
+```
+
+This adds a random `MEMORY_API_KEY` to `.env.local`. Every AI tool sends it to prove it's you. Never commit or share it.
+
+### 5. Deploy
+
+```bash
+npm run deploy
+```
+
+The server is live about 20 seconds after the command finishes.
+
+### 6. Connect your AI tools
+
+```bash
+npm run connect-info
+```
+
+This prints your server URL and ready-to-paste settings for each kind of client (they contain your key, so treat the output like a password).
+
+**Claude Code:** run the `claude mcp add ...` line it prints. `--scope user` makes it available in every project.
+
+**claude.ai (web, desktop and mobile):** Settings → Connectors → *Add custom connector*. Name it `AI Memory` and paste the URL that ends in `?key=...`. Leave the OAuth fields empty. It then follows your account to the Claude desktop and mobile apps. In each chat, make sure it's switched on in the tools menu.
+
+**Cursor, VS Code, Windsurf and other clients that accept headers:** add an HTTP / streamable-HTTP MCP server with the URL and the header `Authorization: Bearer <your key>`. For example, Cursor's `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "ai-memory": {
+      "url": "https://<your-function-url>/mcp",
+      "headers": { "Authorization": "Bearer <your key>" }
+    }
+  }
+}
+```
+
+**Anything else:** any client that supports remote MCP over HTTP works. If it can only take a URL, use the `?key=` form.
+
+### 7. Make sure your AI actually uses it
+
+The server's tool descriptions already tell AIs to load your profile at the start of each chat. Two tools need an extra nudge because they load their own built-in memory first:
+
+- **claude.ai:** its built-in memory is loaded into every chat before any tool runs, so Claude may answer from that instead. Turn it into a signpost: in a new chat, say *"Replace your saved memories about me with one rule: at the start of every chat call AI Memory's get_profile, call recall before answering anything about me, and save new facts with AI Memory's remember instead of your built-in memory."* Or turn built-in memory off under Settings → Capabilities.
+- **Claude Code:** optionally add the same rule to `~/.claude/CLAUDE.md`.
+
+Test it with *"What do you know about me?"* in a new chat. You should see it call `get_profile`.
+
+## Bring your existing memories over
+
+Ask each AI you've used:
+
+> List everything you remember about me, as plain bullet points grouped by topic. Include preferences, how I like you to work, projects and personal details.
+
+Then paste the lists into a chat with any connected AI and ask it to save them with `remember`, checking `recall` first to avoid duplicates. Review the result in Obsidian or with `list_memories`.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat. |
+| `recall` | Searches memories (full-text + fuzzy, so small typos still match). Optional category and tag filters. |
+| `remember` | Saves one fact with a short title, category, tags, importance (1-5) and the name of the tool saving it. Warns about near-duplicates. |
+| `update_memory` | Changes an existing memory by id. |
+| `forget` | Archives a memory. Every tool stops seeing it, but it can be restored. |
+| `list_memories` | Browses memories by category or tag, for reviews and clean-ups. |
+
+Memory categories: `user` (who you are), `preference` (how you like things), `feedback` (corrections on how an AI should work with you), `project` (ongoing work and goals), `reference` (links, accounts, where things live) and `fact` (anything else).
+
+## Obsidian sync (optional)
+
+A small script keeps a folder in your vault and the database in step, both ways, every 5 minutes.
+
+| In Obsidian you... | Every connected AI then... |
+|---|---|
+| edit a note | sees the corrected memory |
+| rename a note | sees the new title |
+| drag a note to another folder | sees the new category |
+| create a note in a category folder | learns a new memory |
+| delete a note | forgets it (archived, recoverable) |
+
+It works the other way too: when an AI saves something, a note appears, and when an AI forgets something, its note goes to Obsidian's trash. Each note shows id, category, importance, tags, source and dates as properties, and gets `[[links]]` to related memories so they show up in graph view. An `_Overview.md` dashboard uses the Dataview plugin if you have it.
+
+### Set it up
+
+1. **Create a limited database login** for the sync. It can read, add and edit memories, but can't delete anything or touch other tables:
+
+   ```bash
+   neon roles create --name memory_sync
+   npm run setup-db -- --sync-role
+   neon connection-string --role-name memory_sync --database-name neondb
+   ```
+
+2. **Configure the sync:**
+
+   ```bash
+   cd obsidian-sync
+   npm install
+   cp .env.example .env
+   ```
+
+   In `.env`, set `DATABASE_URL` to the connection string from step 1 (change `sslmode=require` to `sslmode=verify-full`), and `VAULT_DIR` to a folder inside your vault, for example `/Users/you/Obsidian/MyVault/AI Memory`.
+
+3. **Preview, then run it once:**
+
+   ```bash
+   npm run preview   # shows what it would write, changes nothing
+   npm run sync
+   ```
+
+4. **Run it automatically:**
+   - **macOS:** `./install-macos.sh` installs a LaunchAgent that runs every 5 minutes and at login.
+   - **Linux:** add a cron entry: `*/5 * * * * cd /path/to/ai-memory/obsidian-sync && node sync.mjs >> sync.log 2>&1`
+   - **Windows:** create a Task Scheduler task that runs `node sync.mjs` in this folder every 5 minutes.
+
+### Good to know
+
+- **Conflicts:** if you and an AI change the same memory between two syncs, your Obsidian edit wins.
+- **Generated lines:** text below the `%% ai-memory ... %%` line in a note (the related links) is regenerated on every sync, so edits there are not saved.
+- **Ignored files:** files starting with `_` (like `_Overview.md`) and files directly in the memory folder's root are not memories.
+- **Safety:** if more than 30% of synced notes vanish at once (vault moved, iCloud hiccup), deletions are skipped for that run. Notes that iCloud has offloaded from your device are left alone.
+- **Where it runs:** the sync runs on your computer. While it's off, edits wait until it's back on. The memory server itself is always available to your AI tools.
+
+## Search
+
+`recall` uses Postgres full-text search (with stemming, so "deploying" matches "deploy") ranked together with trigram similarity, then falls back to word-by-word fuzzy matching so typos like "cofee" still find "coffee". It's free and fast, and the AI calling it compensates by trying a few phrasings.
+
+What it can't do is match meaning without shared words: "what do I drink in the morning" won't find "prefers oat milk flat whites". If you want that, you can add an embedding column with [pgvector](https://neon.com/docs/extensions/pgvector) and an embedding model. Neon's AI Gateway offers embedding models but requires prepaid credits, which is why it's not the default here.
+
+## Security and privacy
+
+- **Your data stays in your database.** The server never sends memories anywhere except to the client that asked. The AI tools you connect do see the memories they read, under their own privacy terms.
+- **One secret key** protects the server: compared in constant time, minimum 32 characters, accepted as `Authorization: Bearer`, an `x-api-key` header, or a `?key=` URL parameter for clients that can't send headers. Prefer headers where you can. A URL with the key in it is a password.
+- **Rotate the key** if it leaks: delete the `MEMORY_API_KEY` line from `.env.local`, run `npm run keygen` and `npm run deploy`, then update your clients.
+- **Never store secrets.** The server tells AIs not to save passwords or API keys, but they can make mistakes, so review your memories now and then (Obsidian makes this easy).
+- **Nothing is destroyed by tools:** `forget` archives. To permanently delete archived memories, run `DELETE FROM memories WHERE archived_at IS NOT NULL;` yourself.
+- **Least privilege:** the Obsidian sync's database login can't delete rows or read other tables.
+
+## Updating
+
+```bash
+git pull
+npm install
+npm run setup-db   # applies any schema upgrades; safe to re-run
+npm run deploy
+```
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `401 Unauthorized` | The key in your client doesn't match `MEMORY_API_KEY`. Run `npm run connect-info` again and re-paste. |
+| A change you just deployed doesn't show | New versions take about 20 seconds to go live after `npm run deploy`. |
+| `password authentication failed` when running scripts | Your Neon password changed (for example after a reset in the console). Run `neon env pull` to refresh `.env.local`. The deployed server gets fresh credentials automatically. |
+| Neon says Functions aren't available | The project is in a region without Functions. Create it in one of the regions listed in step 2. |
+| HTTP 402 from Neon | A free-plan monthly limit was reached. It resets next month. Very unlikely for personal use. |
+| The AI answers without using memory | See [step 7](#7-make-sure-your-ai-actually-uses-it). Also check the connector is switched on in that chat. |
+| Obsidian notes aren't updating | Check `obsidian-sync/sync.log`. Run `npm run sync` in `obsidian-sync` to see errors directly. |
+
+## Roadmap ideas
+
+- OAuth sign-in, so clients like claude.ai don't need the key in the URL
+- Optional semantic search with pgvector
+- A small web page for browsing and editing memories without Obsidian
+
+Contributions welcome. Open an issue or a pull request.
+
+## License
+
+[MIT](LICENSE)
