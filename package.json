@@ -1,0 +1,29 @@
+{
+  "name": "ai-memory",
+  "version": "1.2.0",
+  "description": "One long-term memory for all your AI tools: a self-hosted MCP memory server on Neon's free plan, with optional two-way Obsidian sync.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.20" },
+  "scripts": {
+    "setup-db": "node scripts/setup-db.mjs",
+    "keygen": "node scripts/keygen.mjs",
+    "deploy": "neon deploy --env .env.local",
+    "connect-info": "node scripts/connect-info.mjs",
+    "typecheck": "tsc --noEmit --module nodenext --moduleResolution nodenext --target es2022 --strict --skipLibCheck src/index.ts"
+  },
+  "keywords": ["mcp", "memory", "claude", "ai", "neon", "postgres", "obsidian", "self-hosted"],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@neon/config": "^1.14.20",
+    "@neon/functions": "^0.11.0",
+    "hono": "^4.13.26",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.0.2"
+  }
+}

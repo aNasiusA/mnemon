@@ -1,0 +1,269 @@
+// Central AI memory: one MCP server every AI tool can read from and write to.
+import { timingSafeEqual } from "node:crypto";
+import { Hono } from "hono";
+import { Pool } from "pg";
+import { z } from "zod";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { attachDatabasePool } from "@neon/functions";
+
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
+attachDatabasePool(pool);
+
+const CATEGORIES = ["user", "preference", "feedback", "project", "reference", "fact"] as const;
+const COLS = "id, title, content, category, tags, source, importance, created_at, updated_at";
+
+type Row = {
+  id: string; title: string | null; content: string; category: string; tags: string[]; source: string;
+  importance: number; created_at: Date; updated_at: Date; score?: number;
+};
+
+const fmt = (r: Row) =>
+  `#${r.id}${r.title ? ` "${r.title}"` : ""} [${r.category}${r.tags.length ? ` · ${r.tags.join(", ")}` : ""}] (imp ${r.importance}, from ${r.source}, ${r.updated_at.toISOString().slice(0, 10)})\n${r.content}`;
+
+const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
+const list = (rows: Row[], empty: string) => text(rows.length ? rows.map(fmt).join("\n\n") : empty);
+
+// Full-text search first; fall back to fuzzy (trigram) matching so typos and partial words still hit.
+async function search(query: string, opts: { category?: string; tags?: string[]; limit: number }) {
+  const params: unknown[] = [query, opts.limit];
+  let filter = "archived_at IS NULL";
+  if (opts.category) { params.push(opts.category); filter += ` AND category = $${params.length}`; }
+  if (opts.tags?.length) { params.push(opts.tags); filter += ` AND tags && $${params.length}`; }
+
+  const { rows } = await pool.query<Row>(
+    `WITH q AS (SELECT websearch_to_tsquery('english', $1) AS ts)
+     SELECT ${COLS},
+            ts_rank(search, q.ts) * 2 + similarity(content, $1) + importance * 0.05 AS score
+       FROM memories, q
+      WHERE ${filter} AND (search @@ q.ts OR content % $1 OR content ILIKE '%' || $1 || '%' OR title ILIKE '%' || $1 || '%')
+      ORDER BY score DESC
+      LIMIT $2`,
+    params,
+  );
+  if (rows.length) return rows;
+
+  // Nothing matched as a phrase: score each word on its own, fuzzily, so one typo or one
+  // matching word is enough ("cofee order" still finds "...flat white coffee...").
+  const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(0, 12);
+  if (!words.length) return [];
+  params[0] = words;
+  const { rows: loose } = await pool.query<Row>(
+    `SELECT ${COLS}, s.score + importance * 0.05 AS score
+       FROM memories,
+            LATERAL (SELECT sum(ws) AS score, max(ws) AS best
+                       FROM (SELECT word_similarity(w, coalesce(title, '') || ' ' || content || ' ' || tags_text(tags)) AS ws
+                               FROM unnest($1::text[]) AS w) x) s
+      WHERE ${filter} AND s.best >= 0.6
+      ORDER BY score DESC
+      LIMIT $2`,
+    params,
+  );
+  return loose;
+}
+
+function createServer() {
+  const server = new McpServer(
+    { name: "ai-memory", version: "1.2.0" },
+    {
+      instructions:
+        "This is the user's central, long-term memory shared across all of their AI tools. " +
+        "At the start of a conversation call get_profile. Before answering anything personal or project-specific, call recall. " +
+        "When you learn a durable fact, preference or correction about the user, call remember (search first to avoid duplicates; use update_memory to change an existing one). " +
+        "Always set `source` to the name of the tool you are (e.g. 'claude-code', 'claude.ai', 'cursor', 'gemini'). " +
+        "Never store passwords, API keys or other secrets.",
+    },
+  );
+
+  server.registerTool(
+    "get_profile",
+    {
+      title: "Get user profile",
+      description:
+        "IMPORTANT: call this ONCE at the start of EVERY conversation, before your first reply, even if the first message seems unrelated. " +
+        "It loads the user's long-term memory shared across all their AI tools: who they are, their preferences, and standing rules for how to work with them (follow those rules). " +
+        "Do not mention that you called it unless asked.",
+      inputSchema: { limit: z.number().int().min(1).max(200).default(60) },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ limit }) => {
+      const { rows } = await pool.query<Row>(
+        `SELECT ${COLS} FROM memories
+          WHERE archived_at IS NULL AND (category IN ('user','preference','feedback') OR importance >= 5)
+          ORDER BY CASE category WHEN 'user' THEN 0 WHEN 'preference' THEN 1 WHEN 'feedback' THEN 2 ELSE 3 END,
+                   importance DESC, updated_at DESC
+          LIMIT $1`,
+        [limit],
+      );
+      return list(rows, "No profile memories yet. Use remember to start building one.");
+    },
+  );
+
+  server.registerTool(
+    "recall",
+    {
+      title: "Recall memories",
+      description:
+        "Search the user's long-term memory. Call this BEFORE answering anything about the user, their work, projects, people, finances, plans or past decisions, instead of guessing or asking them to repeat themselves. " +
+        "Use short keyword queries (e.g. 'coffee order', 'thesis deadline'); try 2-3 phrasings if the first finds nothing.",
+      inputSchema: {
+        query: z.string().min(1).describe("What to look for."),
+        category: z.enum(CATEGORIES).optional().describe("Only this category."),
+        tags: z.array(z.string()).optional().describe("Only memories with at least one of these tags."),
+        limit: z.number().int().min(1).max(50).default(10),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ query, category, tags, limit }) =>
+      list(await search(query, { category, tags, limit }), `Nothing found for "${query}".`),
+  );
+
+  server.registerTool(
+    "remember",
+    {
+      title: "Remember",
+      description:
+        "Save one durable fact about the user. Call this PROACTIVELY, without being asked, whenever the user shares something that will matter in future chats: a fact about them, a preference, a decision, a correction to how you work, or a project update. " +
+        "Recall first; if a memory already covers it, use update_memory instead. If the user contradicts an existing memory, tell them and update it. " +
+        "One fact per call, written so it makes sense on its own later. " +
+        "Categories: user (who they are), preference (how they like things), feedback (corrections on how to work with them), " +
+        "project (ongoing work and goals), reference (links, accounts, where things live), fact (anything else). " +
+        "Returns similar existing memories so you can merge instead of duplicating.",
+      inputSchema: {
+        title: z.string().min(2).max(60).describe("Short note title, 2-6 words, e.g. 'Git workflow' or 'Drop'. Shown as the note name in the user's Obsidian vault."),
+        content: z.string().min(3).max(4000),
+        category: z.enum(CATEGORIES).default("fact"),
+        tags: z.array(z.string().max(40)).max(10).default([]).describe("Short lowercase topic tags, e.g. ['work','design']."),
+        importance: z.number().int().min(1).max(5).default(3).describe("5 = core to who they are; 1 = trivia."),
+        source: z.string().max(40).describe("Which AI tool is saving this, e.g. 'claude-code'."),
+      },
+    },
+    async ({ title, content, category, tags, importance, source }) => {
+      const similar = await search(content, { limit: 3 });
+      const exact = similar.find((s) => s.content.trim().toLowerCase() === content.trim().toLowerCase());
+      if (exact) return text(`Already remembered as #${exact.id}. Nothing saved.`);
+
+      const { rows } = await pool.query<Row>(
+        `INSERT INTO memories (content, category, tags, importance, source, title)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
+        [content.trim(), category, tags.map((t) => t.toLowerCase().trim()), importance, source, title.trim()],
+      );
+      let out = `Saved:\n${fmt(rows[0])}`;
+      if (similar.length)
+        out += `\n\nSimilar memories that may overlap (consider update_memory or forget):\n\n${similar.map(fmt).join("\n\n")}`;
+      return text(out);
+    },
+  );
+
+  server.registerTool(
+    "update_memory",
+    {
+      title: "Update memory",
+      description: "Change an existing memory by id, e.g. when a fact has changed. Only the fields you pass are changed.",
+      inputSchema: {
+        id: z.number().int().positive(),
+        title: z.string().min(2).max(60).optional(),
+        content: z.string().min(3).max(4000).optional(),
+        category: z.enum(CATEGORIES).optional(),
+        tags: z.array(z.string().max(40)).max(10).optional(),
+        importance: z.number().int().min(1).max(5).optional(),
+        source: z.string().max(40).optional().describe("The tool making the change."),
+      },
+      annotations: { idempotentHint: true },
+    },
+    async ({ id, title, content, category, tags, importance, source }) => {
+      const { rows } = await pool.query<Row>(
+        `UPDATE memories SET
+           content    = COALESCE($2, content),
+           category   = COALESCE($3, category),
+           tags       = COALESCE($4, tags),
+           importance = COALESCE($5, importance),
+           source     = COALESCE($6, source),
+           title      = COALESCE($7, title),
+           updated_at = now()
+         WHERE id = $1 AND archived_at IS NULL RETURNING ${COLS}`,
+        [id, content?.trim() ?? null, category ?? null, tags?.map((t) => t.toLowerCase().trim()) ?? null, importance ?? null, source ?? null, title?.trim() ?? null],
+      );
+      return text(rows[0] ? `Updated:\n${fmt(rows[0])}` : `No active memory #${id}.`);
+    },
+  );
+
+  server.registerTool(
+    "forget",
+    {
+      title: "Forget memory",
+      description: "Remove a memory that is wrong or no longer true. It is archived, not destroyed, so it can be restored.",
+      inputSchema: { id: z.number().int().positive(), reason: z.string().max(200).optional() },
+      annotations: { destructiveHint: true, idempotentHint: true },
+    },
+    async ({ id }) => {
+      const { rowCount } = await pool.query(
+        `UPDATE memories SET archived_at = now() WHERE id = $1 AND archived_at IS NULL`,
+        [id],
+      );
+      return text(rowCount ? `Forgot #${id}.` : `No active memory #${id}.`);
+    },
+  );
+
+  server.registerTool(
+    "list_memories",
+    {
+      title: "List memories",
+      description: "Browse memories, newest first, optionally by category or tag. Use for reviews and clean-ups.",
+      inputSchema: {
+        category: z.enum(CATEGORIES).optional(),
+        tag: z.string().optional(),
+        limit: z.number().int().min(1).max(100).default(30),
+        offset: z.number().int().min(0).default(0),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ category, tag, limit, offset }) => {
+      const { rows } = await pool.query<Row>(
+        `SELECT ${COLS} FROM memories
+          WHERE archived_at IS NULL
+            AND ($1::text IS NULL OR category = $1)
+            AND ($2::text IS NULL OR $2 = ANY(tags))
+          ORDER BY updated_at DESC LIMIT $3 OFFSET $4`,
+        [category ?? null, tag?.toLowerCase() ?? null, limit, offset],
+      );
+      const { rows: c } = await pool.query(`SELECT count(*)::int AS n FROM memories WHERE archived_at IS NULL`);
+      return text(`${c[0].n} memories in total.\n\n` + (rows.map(fmt).join("\n\n") || "None match."));
+    },
+  );
+
+  return server;
+}
+
+// ---- auth: one shared secret, sent as a Bearer token, x-api-key header, or ?key= (for clients that can't set headers)
+function authorized(req: Request): boolean {
+  const expected = process.env.MEMORY_API_KEY;
+  if (!expected || expected.length < 32) return false;
+  const url = new URL(req.url);
+  const given =
+    req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
+    req.headers.get("x-api-key") ??
+    url.searchParams.get("key") ??
+    "";
+  const a = Buffer.from(given), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const app = new Hono();
+
+app.get("/", (c) => c.text("ai-memory MCP server. Connect MCP clients to /mcp."));
+
+app.on(["GET", "DELETE"], "/mcp", (c) =>
+  c.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, 405, { Allow: "POST" }),
+);
+
+app.post("/mcp", async (c) => {
+  if (!authorized(c.req.raw))
+    return c.json({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized" }, id: null }, 401);
+  const server = createServer();
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(transport);
+  return transport.handleRequest(c.req.raw);
+});
+
+export default app;

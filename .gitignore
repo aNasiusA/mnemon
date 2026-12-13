@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.local
+.env.*.local
+.neon
+obsidian-sync/.env
+obsidian-sync/state.json
+obsidian-sync/sync.log
+obsidian-sync/sync.lock
+.DS_Store
