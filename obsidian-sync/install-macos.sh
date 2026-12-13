@@ -3,7 +3,7 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 NODE="$(command -v node)"
-LABEL="local.ai-memory.sync"
+LABEL="local.mnemon.sync"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 [ -f "$DIR/.env" ] || { echo "Create $DIR/.env first (copy .env.example)."; exit 1; }
 [ -d "$DIR/node_modules" ] || (cd "$DIR" && npm install --silent)

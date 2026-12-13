@@ -1,15 +1,17 @@
-# ai-memory
+# Mnemon
 
 **One long-term memory for all your AI tools. Self-hosted, free, and yours.**
 
+*Mnemon* (from the Greek *mnēmōn*, "mindful, remembering").
+
 Claude remembers some things. ChatGPT remembers other things. Gemini, Cursor and Claude Code each keep their own scraps. None of them share, and all of it lives on someone else's servers, where you can't really see it, fix it or take it with you.
 
-`ai-memory` is a small [MCP](https://modelcontextprotocol.io) server that gives every AI tool you use **one shared memory**, stored in **your own Postgres database**. It runs serverless on [Neon](https://neon.com)'s free plan, so it costs nothing, and an optional sync turns every memory into a Markdown note in your [Obsidian](https://obsidian.md) vault, where you can read, edit and delete what your AIs know about you.
+**Mnemon** is a small [MCP](https://modelcontextprotocol.io) server that gives every AI tool you use **one shared memory**, stored in **your own Postgres database**. It runs serverless on [Neon](https://neon.com)'s free plan, so it costs nothing, and an optional sync turns every memory into a Markdown note in your [Obsidian](https://obsidian.md) vault, where you can read, edit and delete what your AIs know about you.
 
 ```
  Claude Code ─┐                                         ┌─ Obsidian vault (optional)
- claude.ai ───┤                                         │   AI Memory/
- Claude app ──┼──► MCP over HTTPS ──► ai-memory ──► Postgres  ├─ About me/
+ claude.ai ───┤                                         │   Mnemon/
+ Claude app ──┼──► MCP over HTTPS ──►   mnemon  ──► Postgres  ├─ About me/
  Cursor ──────┤      (your API key)   (Neon Function)  (Neon) │  ├─ Preferences/
  any MCP tool ┘                                         └─ ...  two-way sync every 5 min
 ```
@@ -47,8 +49,8 @@ Check [neon.com/pricing](https://neon.com/pricing) for current numbers. Search u
 ### 1. Get the code
 
 ```bash
-git clone https://github.com/aNasiusA/ai-memory.git
-cd ai-memory
+git clone https://github.com/aNasiusA/mnemon.git
+cd mnemon
 npm install
 ```
 
@@ -57,7 +59,7 @@ npm install
 Neon Functions run in a few regions only: `aws-us-east-1`, `aws-us-east-2`, `aws-eu-central-1` or `aws-ap-southeast-1`. Pick the one closest to you:
 
 ```bash
-neon link --project-name ai-memory --region-id aws-eu-central-1 -y
+neon link --project-name mnemon --region-id aws-eu-central-1 -y
 ```
 
 This creates the project and writes its connection details to `.env.local` (git-ignored). If you belong to several Neon organizations, `-y` prints their ids instead: re-run with `--org-id <id>`.
@@ -94,14 +96,14 @@ This prints your server URL and ready-to-paste settings for each kind of client 
 
 **Claude Code:** run the `claude mcp add ...` line it prints. `--scope user` makes it available in every project.
 
-**claude.ai (web, desktop and mobile):** Settings → Connectors → *Add custom connector*. Name it `AI Memory` and paste the URL that ends in `?key=...`. Leave the OAuth fields empty. It then follows your account to the Claude desktop and mobile apps. In each chat, make sure it's switched on in the tools menu.
+**claude.ai (web, desktop and mobile):** Settings → Connectors → *Add custom connector*. Name it `Mnemon` and paste the URL that ends in `?key=...`. Leave the OAuth fields empty. It then follows your account to the Claude desktop and mobile apps. In each chat, make sure it's switched on in the tools menu.
 
 **Cursor, VS Code, Windsurf and other clients that accept headers:** add an HTTP / streamable-HTTP MCP server with the URL and the header `Authorization: Bearer <your key>`. For example, Cursor's `~/.cursor/mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "ai-memory": {
+    "mnemon": {
       "url": "https://<your-function-url>/mcp",
       "headers": { "Authorization": "Bearer <your key>" }
     }
@@ -115,7 +117,7 @@ This prints your server URL and ready-to-paste settings for each kind of client 
 
 The server's tool descriptions already tell AIs to load your profile at the start of each chat. Two tools need an extra nudge because they load their own built-in memory first:
 
-- **claude.ai:** its built-in memory is loaded into every chat before any tool runs, so Claude may answer from that instead. Turn it into a signpost: in a new chat, say *"Replace your saved memories about me with one rule: at the start of every chat call AI Memory's get_profile, call recall before answering anything about me, and save new facts with AI Memory's remember instead of your built-in memory."* Or turn built-in memory off under Settings → Capabilities.
+- **claude.ai:** its built-in memory is loaded into every chat before any tool runs, so Claude may answer from that instead. Turn it into a signpost: in a new chat, say *"Replace your saved memories about me with one rule: at the start of every chat call Mnemon's get_profile, call recall before answering anything about me, and save new facts with Mnemon's remember instead of your built-in memory."* Or turn built-in memory off under Settings → Capabilities.
 - **Claude Code:** optionally add the same rule to `~/.claude/CLAUDE.md`.
 
 Test it with *"What do you know about me?"* in a new chat. You should see it call `get_profile`.
@@ -173,7 +175,7 @@ It works the other way too: when an AI saves something, a note appears, and when
    cp .env.example .env
    ```
 
-   In `.env`, set `DATABASE_URL` to the connection string from step 1 (change `sslmode=require` to `sslmode=verify-full`), and `VAULT_DIR` to a folder inside your vault, for example `/Users/you/Obsidian/MyVault/AI Memory`.
+   In `.env`, set `DATABASE_URL` to the connection string from step 1 (change `sslmode=require` to `sslmode=verify-full`), and `VAULT_DIR` to a folder inside your vault, for example `/Users/you/Obsidian/MyVault/Mnemon`.
 
 3. **Preview, then run it once:**
 
@@ -184,13 +186,13 @@ It works the other way too: when an AI saves something, a note appears, and when
 
 4. **Run it automatically:**
    - **macOS:** `./install-macos.sh` installs a LaunchAgent that runs every 5 minutes and at login.
-   - **Linux:** add a cron entry: `*/5 * * * * cd /path/to/ai-memory/obsidian-sync && node sync.mjs >> sync.log 2>&1`
+   - **Linux:** add a cron entry: `*/5 * * * * cd /path/to/mnemon/obsidian-sync && node sync.mjs >> sync.log 2>&1`
    - **Windows:** create a Task Scheduler task that runs `node sync.mjs` in this folder every 5 minutes.
 
 ### Good to know
 
 - **Conflicts:** if you and an AI change the same memory between two syncs, your Obsidian edit wins.
-- **Generated lines:** text below the `%% ai-memory ... %%` line in a note (the related links) is regenerated on every sync, so edits there are not saved.
+- **Generated lines:** text below the `%% mnemon ... %%` line in a note (the related links) is regenerated on every sync, so edits there are not saved.
 - **Ignored files:** files starting with `_` (like `_Overview.md`) and files directly in the memory folder's root are not memories.
 - **Safety:** if more than 30% of synced notes vanish at once (vault moved, iCloud hiccup), deletions are skipped for that run. Notes that iCloud has offloaded from your device are left alone.
 - **Where it runs:** the sync runs on your computer. While it's off, edits wait until it's back on. The memory server itself is always available to your AI tools.

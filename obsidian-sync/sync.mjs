@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Two-way sync between the ai-memory Postgres table and an Obsidian folder of .md notes.
+// Two-way sync between the Mnemon Postgres table and an Obsidian folder of .md notes.
 //
 //   database → vault: new/changed memories are written as notes; forgotten ones go to Obsidian's .trash
 //   vault → database: edited notes update their memory; new notes become memories; deleted notes are forgotten
@@ -33,7 +33,9 @@ const FOLDERS = {
   project: "Projects", reference: "Reference", fact: "Facts",
 };
 const CATEGORY_OF_FOLDER = Object.fromEntries(Object.entries(FOLDERS).map(([c, f]) => [f.toLowerCase(), c]));
-const MARKER = "%% ai-memory: everything below this line is generated, edits here are not saved %%";
+const MARKER = "%% mnemon: everything below this line is generated, edits here are not saved %%";
+// Markers written by older versions, still recognised so their generated lines are never saved as memory text.
+const OLD_MARKERS = ["%% ai-memory: everything below this line is generated, edits here are not saved %%"];
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
@@ -71,8 +73,8 @@ function parseNote(text) {
     try { fm = YAML.parse(m[1]) ?? {}; } catch { fm = {}; }
     body = text.slice(m[0].length);
   }
-  const cut = body.indexOf(MARKER);
-  if (cut >= 0) body = body.slice(0, cut);
+  const cuts = [MARKER, ...OLD_MARKERS].map((m) => body.indexOf(m)).filter((i) => i >= 0);
+  if (cuts.length) body = body.slice(0, Math.min(...cuts));
   return { fm, content: body.trim() };
 }
 
@@ -276,8 +278,8 @@ async function main() {
   const overview = path.join(VAULT_DIR, "_Overview.md");
   if (!fs.existsSync(overview) && !DRY) {
     writeFile(overview, [
-      "# AI Memory", "",
-      "Everything your AI tools remember about you, synced every 5 minutes with the ai-memory server.",
+      "# Mnemon", "",
+      "Everything your AI tools remember about you, synced every 5 minutes with your Mnemon server.",
       "Edit a note to correct a memory, delete it to make every tool forget it, or add a note in a folder to teach them something new.", "",
       ...Object.values(FOLDERS).map((f) => [
         `## ${f}`, "```dataview",

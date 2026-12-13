@@ -1,4 +1,4 @@
-// Central AI memory: one MCP server every AI tool can read from and write to.
+// Mnemon: one long-term memory MCP server every AI tool can read from and write to.
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { Pool } from "pg";
@@ -64,7 +64,7 @@ async function search(query: string, opts: { category?: string; tags?: string[];
 
 function createServer() {
   const server = new McpServer(
-    { name: "ai-memory", version: "1.2.0" },
+    { name: "mnemon", version: "1.3.0" },
     {
       instructions:
         "This is the user's central, long-term memory shared across all of their AI tools. " +
@@ -251,7 +251,7 @@ function authorized(req: Request): boolean {
 
 const app = new Hono();
 
-app.get("/", (c) => c.text("ai-memory MCP server. Connect MCP clients to /mcp."));
+app.get("/", (c) => c.text("Mnemon MCP server. Connect MCP clients to /mcp."));
 
 app.on(["GET", "DELETE"], "/mcp", (c) =>
   c.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, 405, { Allow: "POST" }),

@@ -1,4 +1,4 @@
--- ai-memory schema. Safe to run more than once.
+-- Mnemon schema. Safe to run more than once.
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- array_to_string is only STABLE; tags are plain text, so this wrapper is safe to mark IMMUTABLE.

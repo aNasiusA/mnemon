@@ -15,7 +15,7 @@ console.log(`
 Server URL:   ${url}
 
 Claude Code:
-  claude mcp add --transport http --scope user ai-memory ${url} --header "Authorization: Bearer ${key}"
+  claude mcp add --transport http --scope user mnemon ${url} --header "Authorization: Bearer ${key}"
 
 Clients that accept a header (Cursor, Windsurf, VS Code, ...):
   URL ${url}   Header  Authorization: Bearer ${key}
