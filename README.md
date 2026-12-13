@@ -88,11 +88,26 @@ The server is live about 20 seconds after the command finishes.
 
 ### 6. Connect your AI tools
 
+The `mnemon` command does this for you. Install it from your clone and log in once:
+
 ```bash
-npm run connect-info
+npm link
+npm run connect-info   # prints your server URL; copy the one ending in ?key=...
+mnemon login           # paste that URL
 ```
 
-This prints your server URL and ready-to-paste settings for each kind of client (they contain your key, so treat the output like a password).
+Then add Mnemon to each tool:
+
+```bash
+mnemon add claude-code   # Claude Code, for every project
+mnemon add vscode        # VS Code / GitHub Copilot
+mnemon add cursor        # Cursor
+mnemon connect           # setups for everything else, with your key hidden
+```
+
+`mnemon connect <tool> --copy` puts a ready-to-paste setup on your clipboard without printing your key, so it's safe to run while sharing your screen. See [Command line](#command-line) for everything else it does.
+
+To do it by hand instead, `npm run connect-info` prints ready-to-paste settings for each kind of client (they contain your key, so treat the output like a password).
 
 **Claude Code:** run the `claude mcp add ...` line it prints. `--scope user` makes it available in every project.
 
@@ -142,6 +157,25 @@ Then paste the lists into a chat with any connected AI and ask it to save them w
 | `list_memories` | Browses memories by category or tag, for reviews and clean-ups. |
 
 Memory categories: `user` (who you are), `preference` (how you like things), `feedback` (corrections on how an AI should work with you), `project` (ongoing work and goals), `reference` (links, accounts, where things live) and `fact` (anything else).
+
+## Command line
+
+`mnemon` connects your tools and lets you use your memory from a terminal. It has no dependencies beyond Node 22, and keeps your URL and key in `~/.config/mnemon/config.json`, readable only by you.
+
+| Command | What it does |
+|---|---|
+| `mnemon login` | Saves your server URL and key (the key is typed hidden). `--from-claude-code` reuses the setup already in Claude Code. |
+| `mnemon status` | Checks the server and counts your memories. |
+| `mnemon connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
+| `mnemon add <tool>` | Installs Mnemon into `vscode`, `cursor` or `claude-code` directly. Other servers in their config are kept, and the old file is saved as `.bak`. |
+| `mnemon recall <query>` | Searches your memory. |
+| `mnemon remember <text>` | Saves a fact. Options: `--title`, `--category`, `--tags a,b`, `--importance 1-5`. |
+| `mnemon list` | Shows the newest memories. Options: `--category`, `--tag`, `--limit`. |
+| `mnemon profile` | Shows what every AI loads at the start of a chat. |
+| `mnemon forget <id>` | Archives a memory. |
+| `mnemon logout` | Removes the saved key from this computer. |
+
+Tools for `connect`: `vscode` (or `copilot`), `cursor`, `windsurf`, `claude-code`, `claude-ai` and `other`. Set `MNEMON_URL` and `MNEMON_KEY` to override the saved login, for example in scripts.
 
 ## Obsidian sync (optional)
 

@@ -1,0 +1,369 @@
+#!/usr/bin/env node
+// Mnemon CLI: connect your AI tools to your Mnemon server and use your memory from the terminal.
+// No dependencies beyond Node 22+. Your URL and key live in ~/.config/mnemon/config.json (mode 600).
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { parseArgs } from "node:util";
+
+const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const CONFIG_DIR = process.env.MNEMON_CONFIG_DIR ??
+  path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "mnemon");
+const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
+const SOURCE = "mnemon-cli";
+const CATEGORIES = ["user", "preference", "feedback", "project", "reference", "fact"];
+
+// ---------- output
+const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
+const paint = (code) => (s) => (useColor ? `\x1b[${code}m${s}\x1b[0m` : String(s));
+const bold = paint(1), dim = paint(2), green = paint(32), cyan = paint(36), red = paint(31);
+const ok = (s) => console.log(`${green("✓")} ${s}`);
+
+class CliError extends Error {}
+const fail = (msg) => { throw new CliError(msg); };
+
+// ---------- config
+function normalizeUrl(raw) {
+  let u;
+  try { u = new URL(raw.trim()); } catch { fail(`That doesn't look like a URL: ${raw}`); }
+  const key = u.searchParams.get("key") ?? undefined;
+  u.search = "";
+  u.hash = "";
+  if (!u.pathname.replace(/\/+$/, "").endsWith("/mcp")) u.pathname = u.pathname.replace(/\/+$/, "") + "/mcp";
+  return { url: u.toString().replace(/\/+$/, ""), key };
+}
+
+function readConfig() {
+  if (process.env.MNEMON_URL && process.env.MNEMON_KEY)
+    return { url: normalizeUrl(process.env.MNEMON_URL).url, key: process.env.MNEMON_KEY, from: "environment" };
+  if (!fs.existsSync(CONFIG_FILE)) fail(`Not logged in yet. Run ${bold("mnemon login")} first.`);
+  const c = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
+  if (!c.url || !c.key) fail(`${CONFIG_FILE} is incomplete. Run ${bold("mnemon login")} again.`);
+  return { ...c, from: CONFIG_FILE };
+}
+
+function writeConfig(c) {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify({ url: c.url, key: c.key }, null, 2) + "\n", { mode: 0o600 });
+  fs.chmodSync(CONFIG_FILE, 0o600);
+}
+
+const mask = (key) => "•".repeat(8) + key.slice(-4);
+const host = (url) => new URL(url).host;
+
+// ---------- talking to the server (MCP JSON-RPC over streamable HTTP)
+async function rpc(cfg, method, params) {
+  let res;
+  try {
+    res = await fetch(cfg.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${cfg.key}`,
+        "mcp-protocol-version": "2025-06-18",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch (e) {
+    fail(`Couldn't reach ${host(cfg.url)} (${e.cause?.code ?? e.name}). If the server was asleep, try again in a few seconds.`);
+  }
+  if (res.status === 401) fail(`The server rejected your key. Run ${bold("mnemon login")} with the current key.`);
+  const body = await res.text();
+  let msg;
+  if ((res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    const events = body.split("\n").filter((l) => l.startsWith("data:")).map((l) => JSON.parse(l.slice(5)));
+    msg = events.find((e) => e.id === 1) ?? events.at(-1);
+  } else {
+    try { msg = JSON.parse(body); } catch { fail(`Unexpected reply from server (HTTP ${res.status}): ${body.slice(0, 200)}`); }
+  }
+  if (!msg) fail(`Empty reply from server (HTTP ${res.status}).`);
+  if (msg.error) fail(`Server error: ${msg.error.message}`);
+  return msg.result;
+}
+
+async function tool(cfg, name, args = {}) {
+  const result = await rpc(cfg, "tools/call", { name, arguments: args });
+  const out = (result.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+  if (result.isError) fail(out || `${name} failed.`);
+  return out;
+}
+
+// Memories come back as "#id "title" [category · tags] (imp n, from x, date)\ncontent": highlight the header lines.
+const pretty = (s) => s.split("\n").map((l) => (/^#\d+/.test(l) ? cyan(l) : l)).join("\n");
+
+// ---------- clipboard
+function copy(text) {
+  const tries = process.platform === "darwin" ? [["pbcopy", []]]
+    : process.platform === "win32" ? [["clip", []]]
+    : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]];
+  for (const [cmd, args] of tries) {
+    const r = spawnSync(cmd, args, { input: text });
+    if (r.status === 0) return true;
+  }
+  return false;
+}
+
+// ---------- client setups
+const CLIENTS = {
+  vscode: {
+    name: "VS Code (GitHub Copilot)",
+    aliases: ["copilot", "code", "vs-code", "github-copilot"],
+    snippet: (u, k) => JSON.stringify({ servers: { mnemon: { type: "http", url: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
+    howto: "Command Palette → \"MCP: Open User Configuration\" and paste it, or run: mnemon add vscode",
+    file: () => {
+      const base = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
+        : process.platform === "win32" ? process.env.APPDATA : (process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"));
+      return path.join(base, "Code", "User", "mcp.json");
+    },
+    merge: (cfg, u, k) => ({ ...cfg, servers: { ...cfg.servers, mnemon: { type: "http", url: u, headers: { Authorization: `Bearer ${k}` } } } }),
+    after: "Open Copilot Chat in Agent mode: Mnemon's tools are in the tools menu.",
+  },
+  cursor: {
+    name: "Cursor",
+    aliases: [],
+    snippet: (u, k) => JSON.stringify({ mcpServers: { mnemon: { url: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
+    howto: "Paste into ~/.cursor/mcp.json, or run: mnemon add cursor",
+    file: () => path.join(os.homedir(), ".cursor", "mcp.json"),
+    merge: (cfg, u, k) => ({ ...cfg, mcpServers: { ...cfg.mcpServers, mnemon: { url: u, headers: { Authorization: `Bearer ${k}` } } } }),
+    after: "Restart Cursor, then check Settings → MCP.",
+  },
+  windsurf: {
+    name: "Windsurf",
+    aliases: [],
+    snippet: (u, k) => JSON.stringify({ mcpServers: { mnemon: { serverUrl: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
+    howto: "Paste into ~/.codeium/windsurf/mcp_config.json",
+  },
+  "claude-code": {
+    name: "Claude Code",
+    aliases: ["claudecode", "cc"],
+    snippet: (u, k) => `claude mcp add --transport http --scope user mnemon ${u} --header "Authorization: Bearer ${k}"`,
+    howto: "Run it in a terminal, or run: mnemon add claude-code",
+  },
+  "claude-ai": {
+    name: "claude.ai (web, desktop and mobile)",
+    aliases: ["claude", "claude-desktop", "claudeai"],
+    snippet: (u, k) => `${u}?key=${k}`,
+    howto: "Settings → Connectors → Add custom connector. Name it Mnemon, paste the URL, leave OAuth empty.",
+  },
+  other: {
+    name: "Any other MCP client",
+    aliases: ["generic", "http"],
+    snippet: (u, k) => `URL     ${u}\nHeader  Authorization: Bearer ${k}`,
+    howto: "Add a remote (streamable HTTP) MCP server with this URL and header. URL-only clients: use the claude-ai form.",
+  },
+};
+
+function findClient(name) {
+  const n = name.toLowerCase();
+  const id = Object.keys(CLIENTS).find((k) => k === n || CLIENTS[k].aliases.includes(n));
+  if (!id) fail(`Unknown tool "${name}". Pick one of: ${Object.keys(CLIENTS).join(", ")}.`);
+  return id;
+}
+
+// ---------- prompts
+async function ask(question, { secret = false } = {}) {
+  if (!process.stdin.isTTY) fail("This needs an interactive terminal. Use --url and --key-stdin instead.");
+  process.stdout.write(question);
+  process.stdin.setRawMode(secret);
+  process.stdin.resume();
+  process.stdin.setEncoding("utf8");
+  return new Promise((resolve) => {
+    let value = "";
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === "\u0003") { process.stdout.write("\n"); process.exit(130); }
+        if (ch === "\r" || ch === "\n") {
+          process.stdin.off("data", onData);
+          process.stdin.setRawMode(false);
+          process.stdin.pause();
+          if (secret) process.stdout.write("\n");
+          return resolve(value.trim());
+        }
+        if (secret) {
+          if (ch === "\u007f" || ch === "\b") { if (value) { value = value.slice(0, -1); process.stdout.write("\b \b"); } }
+          else { value += ch; process.stdout.write("•"); }
+        } else value += ch;
+      }
+    };
+    process.stdin.on("data", onData);
+  });
+}
+
+const readStdin = () => fs.readFileSync(0, "utf8").trim();
+
+function fromClaudeCode() {
+  let out;
+  try { out = execFileSync("claude", ["mcp", "get", "mnemon"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
+  catch { fail("Couldn't read Mnemon from Claude Code (is it added there as \"mnemon\"?)."); }
+  const url = out.match(/^\s*URL:\s*(\S+)/m)?.[1];
+  const key = out.match(/Authorization:\s*Bearer\s+(\S+)/i)?.[1];
+  if (!url) fail("Claude Code has no URL for mnemon.");
+  const n = normalizeUrl(url);
+  return { url: n.url, key: key ?? n.key };
+}
+
+// ---------- commands
+const commands = {
+  async login(args, flags) {
+    let url, key;
+    if (flags["from-claude-code"]) ({ url, key } = fromClaudeCode());
+    else {
+      const raw = flags.url ?? (await ask(`Server URL ${dim("(ends in /mcp, or the ?key= link)")}: `));
+      ({ url, key } = normalizeUrl(raw));
+      if (!key) key = flags["key-stdin"] ? readStdin() : await ask("Key (hidden): ", { secret: true });
+    }
+    if (!key) fail("No key given.");
+    const cfg = { url, key };
+    await rpc(cfg, "tools/list", {});
+    writeConfig(cfg);
+    ok(`Logged in to ${bold(host(url))}. Saved to ${dim(CONFIG_FILE)}`);
+  },
+
+  async logout() {
+    if (fs.existsSync(CONFIG_FILE)) { fs.rmSync(CONFIG_FILE); ok("Logged out. Your saved key was removed from this computer."); }
+    else console.log("Not logged in.");
+  },
+
+  async status() {
+    const cfg = readConfig();
+    const t = Date.now();
+    const out = await tool(cfg, "list_memories", { limit: 1 });
+    const count = out.match(/^(\d+) memories/)?.[1] ?? "?";
+    ok(`Connected to ${bold(host(cfg.url))} ${dim(`(${Date.now() - t} ms)`)}`);
+    console.log(`  ${bold(count)} memories stored`);
+    console.log(`  key ${mask(cfg.key)} ${dim(`from ${cfg.from}`)}`);
+  },
+
+  async connect(args, flags) {
+    const cfg = readConfig();
+    const ids = args[0] ? [findClient(args[0])] : Object.keys(CLIENTS);
+    const shown = flags["show-key"] ? cfg.key : mask(cfg.key);
+    for (const id of ids) {
+      const c = CLIENTS[id];
+      console.log(`\n${bold(c.name)}  ${dim(c.howto)}\n`);
+      console.log(c.snippet(cfg.url, shown).split("\n").map((l) => "  " + l).join("\n"));
+    }
+    console.log();
+    if (flags.copy) {
+      if (!args[0]) fail(`Say which tool to copy for, e.g. ${bold("mnemon connect vscode --copy")}`);
+      if (!copy(CLIENTS[ids[0]].snippet(cfg.url, cfg.key))) fail("Couldn't reach the clipboard on this system.");
+      ok(`Copied the ${CLIENTS[ids[0]].name} setup to your clipboard, ${bold("key included")}. Paste it; don't share it.`);
+    } else if (!flags["show-key"]) {
+      console.log(dim(`Key hidden. Add --copy to put the real setup on your clipboard, or --show-key to print it.`));
+    }
+  },
+
+  async add(args) {
+    if (!args[0]) fail(`Say which tool: ${bold("mnemon add vscode")}, ${bold("cursor")} or ${bold("claude-code")}.`);
+    const cfg = readConfig();
+    const id = findClient(args[0]);
+    if (id === "claude-code") {
+      spawnSync("claude", ["mcp", "remove", "mnemon", "-s", "user"], { stdio: "ignore" });
+      const r = spawnSync("claude", ["mcp", "add", "--transport", "http", "--scope", "user", "mnemon", cfg.url, "--header", `Authorization: Bearer ${cfg.key}`], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+      if (r.error) fail("Couldn't run the claude command. Is Claude Code installed?");
+      if (r.status !== 0) fail(`claude mcp add failed: ${r.stderr.trim()}`);
+      return ok("Added Mnemon to Claude Code for all your projects.");
+    }
+    const c = CLIENTS[id];
+    if (!c.merge) fail(`${c.name} can't be set up automatically yet. Use: mnemon connect ${id} --copy`);
+    const file = c.file();
+    let current = {};
+    if (fs.existsSync(file)) {
+      const raw = fs.readFileSync(file, "utf8");
+      try { current = raw.trim() ? JSON.parse(raw) : {}; }
+      catch { fail(`${file} has comments or isn't plain JSON, so I won't rewrite it. Use: mnemon connect ${id} --copy`); }
+      fs.copyFileSync(file, file + ".bak");
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(c.merge(current, cfg.url, cfg.key), null, 2) + "\n", { mode: 0o600 });
+    ok(`Added Mnemon to ${c.name}. ${dim(file)}`);
+    console.log(`  ${c.after}`);
+  },
+
+  async recall(args, flags) {
+    const query = args.join(" ").trim();
+    if (!query) fail(`What should I look for? e.g. ${bold('mnemon recall "coffee order"')}`);
+    const a = { query, limit: Number(flags.limit ?? 10) };
+    if (flags.category) a.category = flags.category;
+    console.log(pretty(await tool(readConfig(), "recall", a)));
+  },
+
+  async remember(args, flags) {
+    const content = args.join(" ").trim() || (!process.stdin.isTTY ? readStdin() : "");
+    if (!content) fail(`What should I remember? e.g. ${bold('mnemon remember "I prefer dark mode"')}`);
+    const title = flags.title ?? content.split(/\s+/).slice(0, 6).join(" ").replace(/[.,;:!?]+$/, "").slice(0, 60);
+    const a = { content, title: title.length >= 2 ? title : "Note", source: SOURCE, category: flags.category ?? "fact", importance: Number(flags.importance ?? 3) };
+    if (flags.tags) a.tags = String(flags.tags).split(",").map((t) => t.trim()).filter(Boolean);
+    if (!CATEGORIES.includes(a.category)) fail(`Category must be one of: ${CATEGORIES.join(", ")}.`);
+    console.log(pretty(await tool(readConfig(), "remember", a)));
+  },
+
+  async list(args, flags) {
+    const a = { limit: Number(flags.limit ?? 20) };
+    if (flags.category) a.category = flags.category;
+    if (flags.tag) a.tag = flags.tag;
+    console.log(pretty(await tool(readConfig(), "list_memories", a)));
+  },
+
+  async profile(args, flags) {
+    console.log(pretty(await tool(readConfig(), "get_profile", { limit: Number(flags.limit ?? 60) })));
+  },
+
+  async forget(args) {
+    const id = Number(args[0]);
+    if (!Number.isInteger(id) || id < 1) fail(`Which memory? e.g. ${bold("mnemon forget 42")}`);
+    console.log(await tool(readConfig(), "forget", { id }));
+  },
+};
+
+const HELP = `${bold("mnemon")} ${dim(`v${VERSION}`)}  one long-term memory for all your AI tools
+
+${bold("Set up")}
+  mnemon login                      save your server URL and key (asks for them)
+  mnemon login --from-claude-code   reuse the Mnemon setup already in Claude Code
+  mnemon status                     check the server and count your memories
+  mnemon logout                     remove the saved key from this computer
+
+${bold("Connect a tool")}
+  mnemon connect [tool]             show the setup for a tool (key hidden)
+  mnemon connect <tool> --copy      put the full setup on your clipboard
+  mnemon add <tool>                 install Mnemon into the tool directly
+  ${dim("tools: vscode (copilot), cursor, windsurf, claude-code, claude-ai, other")}
+
+${bold("Use your memory")}
+  mnemon recall <query>             search, e.g. mnemon recall "coffee order"
+  mnemon remember <text>            save a fact  ${dim("[--title --category --tags a,b --importance 1-5]")}
+  mnemon list                       newest memories  ${dim("[--category --tag --limit]")}
+  mnemon profile                    what every AI loads at the start of a chat
+  mnemon forget <id>                archive a memory (it can be restored)
+
+${dim("MNEMON_URL and MNEMON_KEY override the saved login.")}`;
+
+async function main() {
+  const { values: flags, positionals } = parseArgs({
+    allowPositionals: true,
+    strict: false,
+    options: {
+      help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" },
+      url: { type: "string" }, "key-stdin": { type: "boolean" }, "from-claude-code": { type: "boolean" },
+      copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" },
+      title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" },
+      importance: { type: "string" }, limit: { type: "string" },
+    },
+  });
+  if (flags.version) return console.log(VERSION);
+  const [cmd, ...args] = positionals;
+  if (!cmd || flags.help || cmd === "help") return console.log(HELP);
+  const run = commands[cmd];
+  if (!run) fail(`Unknown command "${cmd}". Run ${bold("mnemon help")}.`);
+  await run(args, flags);
+}
+
+main().catch((e) => {
+  if (e instanceof CliError) { console.error(`${red("✗")} ${e.message}`); process.exit(1); }
+  console.error(e);
+  process.exit(1);
+});
