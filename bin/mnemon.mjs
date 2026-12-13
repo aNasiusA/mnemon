@@ -214,11 +214,26 @@ function fromClaudeCode() {
   return { url: n.url, key: key ?? n.key };
 }
 
+// Your own deployment: the key from .env.local (this folder, else the repo the CLI runs from) and the URL from Neon.
+function fromEnvLocal() {
+  const dirs = [process.cwd(), path.dirname(path.dirname(new URL(import.meta.url).pathname))];
+  const dir = dirs.find((d) => fs.existsSync(path.join(d, ".env.local")));
+  if (!dir) fail("No .env.local here. Run this from your Mnemon folder.");
+  const line = fs.readFileSync(path.join(dir, ".env.local"), "utf8").split("\n").find((l) => l.startsWith("MEMORY_API_KEY="));
+  const key = line?.slice("MEMORY_API_KEY=".length).trim().replace(/^["']|["']$/g, "");
+  if (!key) fail(`No MEMORY_API_KEY in ${path.join(dir, ".env.local")}. Run: npm run keygen`);
+  let base;
+  try { base = JSON.parse(execFileSync("neon", ["functions", "get", "memory", "-o", "json"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })).invocation_url; }
+  catch { fail("Couldn't get your server URL from Neon. Is the neon CLI logged in, and has the server been deployed (npm run deploy)?"); }
+  return { url: normalizeUrl(new URL("mcp", base.endsWith("/") ? base : base + "/").toString()).url, key };
+}
+
 // ---------- commands
 const commands = {
   async login(args, flags) {
     let url, key;
     if (flags["from-claude-code"]) ({ url, key } = fromClaudeCode());
+    else if (flags["from-env-local"]) ({ url, key } = fromEnvLocal());
     else {
       const raw = flags.url ?? (await ask(`Server URL ${dim("(ends in /mcp, or the ?key= link)")}: `));
       ({ url, key } = normalizeUrl(raw));
@@ -334,6 +349,7 @@ const HELP = `${bold("mnemon")} ${dim(`v${VERSION}`)}  one long-term memory for 
 ${bold("Set up")}
   mnemon login                      save your server URL and key (asks for them)
   mnemon login --from-claude-code   reuse the Mnemon setup already in Claude Code
+  mnemon login --from-env-local     use your own deployment's key (run in your Mnemon folder)
   mnemon status                     check the server and count your memories
   mnemon logout                     remove the saved key from this computer
 
@@ -358,7 +374,7 @@ async function main() {
     strict: false,
     options: {
       help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" },
-      url: { type: "string" }, "key-stdin": { type: "boolean" }, "from-claude-code": { type: "boolean" },
+      url: { type: "string" }, "key-stdin": { type: "boolean" }, "from-claude-code": { type: "boolean" }, "from-env-local": { type: "boolean" },
       copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" },
       title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" },
       importance: { type: "string" }, limit: { type: "string" },
