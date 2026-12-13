@@ -164,7 +164,7 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 
 | Command | What it does |
 |---|---|
-| `mnemon login` | Saves your server URL and key (the key is typed hidden). `--from-claude-code` reuses the setup already in Claude Code. |
+| `mnemon login` | Saves your server URL and key (the key is typed hidden). `--from-env-local` reads them from your own deployment (run it in your Mnemon folder); `--from-claude-code` reuses the setup already in Claude Code. |
 | `mnemon status` | Checks the server and counts your memories. |
 | `mnemon connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
 | `mnemon add <tool>` | Installs Mnemon into `vscode`, `cursor` or `claude-code` directly. Other servers in their config are kept, and the old file is saved as `.bak`. |
@@ -241,10 +241,26 @@ What it can't do is match meaning without shared words: "what do I drink in the 
 
 - **Your data stays in your database.** The server never sends memories anywhere except to the client that asked. The AI tools you connect do see the memories they read, under their own privacy terms.
 - **One secret key** protects the server: compared in constant time, minimum 32 characters, accepted as `Authorization: Bearer`, an `x-api-key` header, or a `?key=` URL parameter for clients that can't send headers. Prefer headers where you can. A URL with the key in it is a password.
-- **Rotate the key** if it leaks: delete the `MEMORY_API_KEY` line from `.env.local`, run `npm run keygen` and `npm run deploy`, then update your clients.
+- **Rotate the key** if it leaks, for example on a screen recording. See [Rotating your key](#rotating-your-key).
 - **Never store secrets.** The server tells AIs not to save passwords or API keys, but they can make mistakes, so review your memories now and then (Obsidian makes this easy).
 - **Nothing is destroyed by tools:** `forget` archives. To permanently delete archived memories, run `DELETE FROM memories WHERE archived_at IS NOT NULL;` yourself.
 - **Least privilege:** the Obsidian sync's database login can't delete rows or read other tables.
+
+### Rotating your key
+
+Run these in your Mnemon folder:
+
+```bash
+npm run keygen -- --rotate     # writes a new key to .env.local; the old one still works for now
+npm run deploy                 # the server switches to the new key; the old one stops working
+mnemon login --from-env-local  # the CLI picks up the new key
+mnemon add claude-code         # reconnect each tool you use
+mnemon add vscode
+mnemon add cursor
+mnemon connect claude-ai --copy   # then remove and re-add your Mnemon connector on claude.ai with this URL
+```
+
+Tools you haven't reconnected get `401 Unauthorized` until you do. The Obsidian sync uses its own database login, not this key, so it keeps working.
 
 ## Updating
 
@@ -259,7 +275,7 @@ npm run deploy
 
 | Problem | Fix |
 |---|---|
-| `401 Unauthorized` | The key in your client doesn't match `MEMORY_API_KEY`. Run `npm run connect-info` again and re-paste. |
+| `401 Unauthorized` | The key in your client doesn't match `MEMORY_API_KEY`, often after a key rotation. Run `mnemon add <tool>` again, or `npm run connect-info` and re-paste. |
 | A change you just deployed doesn't show | New versions take about 20 seconds to go live after `npm run deploy`. |
 | `password authentication failed` when running scripts | Your Neon password changed (for example after a reset in the console). Run `neon env pull` to refresh `.env.local`. The deployed server gets fresh credentials automatically. |
 | Neon says Functions aren't available | The project is in a region without Functions. Create it in one of the regions listed in step 2. |
