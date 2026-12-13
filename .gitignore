@@ -8,3 +8,7 @@ obsidian-sync/state.json
 obsidian-sync/sync.log
 obsidian-sync/sync.lock
 .DS_Store
+notion-sync/.env
+notion-sync/state.json
+notion-sync/sync.log
+notion-sync/sync.lock

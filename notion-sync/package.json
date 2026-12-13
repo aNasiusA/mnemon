@@ -1,0 +1,9 @@
+{
+  "name": "mnemon-notion-sync",
+  "version": "1.0.0",
+  "description": "Two-way sync between Mnemon and a Notion database.",
+  "type": "module",
+  "license": "MIT",
+  "scripts": { "sync": "node sync.mjs", "preview": "node sync.mjs --dry-run" },
+  "dependencies": { "pg": "^8.23.1" }
+}

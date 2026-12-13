@@ -1,7 +1,7 @@
 {
   "name": "mnemon",
-  "version": "1.4.0",
-  "description": "One long-term memory for all your AI tools: a self-hosted MCP memory server on Neon's free plan, with optional two-way Obsidian sync.",
+  "version": "1.5.0",
+  "description": "One long-term memory for all your AI tools: a self-hosted MCP memory server on Neon's free plan, with optional two-way Obsidian or Notion sync.",
   "type": "module",
   "bin": { "mnemon": "bin/mnemon.mjs" },
   "license": "MIT",
@@ -13,7 +13,7 @@
     "connect-info": "node scripts/connect-info.mjs",
     "typecheck": "tsc --noEmit --module nodenext --moduleResolution nodenext --target es2022 --strict --skipLibCheck src/index.ts"
   },
-  "keywords": ["mcp", "cli", "memory", "claude", "ai", "neon", "postgres", "obsidian", "self-hosted"],
+  "keywords": ["mcp", "cli", "memory", "claude", "ai", "neon", "postgres", "obsidian", "notion", "self-hosted"],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@neon/config": "^1.14.20",

@@ -6,7 +6,7 @@
 
 Claude remembers some things. ChatGPT remembers other things. Gemini, Cursor and Claude Code each keep their own scraps. None of them share, and all of it lives on someone else's servers, where you can't really see it, fix it or take it with you.
 
-**Mnemon** is a small [MCP](https://modelcontextprotocol.io) server that gives every AI tool you use **one shared memory**, stored in **your own Postgres database**. It runs serverless on [Neon](https://neon.com)'s free plan, so it costs nothing, and an optional sync turns every memory into a Markdown note in your [Obsidian](https://obsidian.md) vault, where you can read, edit and delete what your AIs know about you.
+**Mnemon** is a small [MCP](https://modelcontextprotocol.io) server that gives every AI tool you use **one shared memory**, stored in **your own Postgres database**. It runs serverless on [Neon](https://neon.com)'s free plan, so it costs nothing, and an optional sync turns every memory into a note in your [Obsidian](https://obsidian.md) vault or a row in a [Notion](https://www.notion.com) database, where you can read, edit and delete what your AIs know about you.
 
 ```
  Claude Code ─┐                                         ┌─ Obsidian vault (optional)
@@ -14,6 +14,7 @@ Claude remembers some things. ChatGPT remembers other things. Gemini, Cursor and
  Claude app ──┼──► MCP over HTTPS ──►   mnemon  ──► Postgres  ├─ About me/
  Cursor ──────┤      (your API key)   (Neon Function)  (Neon) │  ├─ Preferences/
  any MCP tool ┘                                         └─ ...  two-way sync every 5 min
+                                                   (or a Notion database, same idea)
 ```
 
 ## What you get
@@ -22,8 +23,8 @@ Claude remembers some things. ChatGPT remembers other things. Gemini, Cursor and
 - **Tools that use it on their own.** The server tells connected AIs to load your profile at the start of a chat, check memory before answering anything about you, and save new facts without being asked.
 - **Your data, your database.** Memories live in a Postgres table you own. Nothing is sent to any AI company by the server itself: search runs inside Postgres.
 - **Free and serverless.** Runs on Neon's free plan, scales to zero when idle and wakes on the next request. No servers to babysit.
-- **Readable and fixable.** Optional two-way Obsidian sync: every memory is a note. Edit a note and every AI sees the correction. Delete it and they all forget.
-- **Safe by default.** One secret key guards the server, "forget" archives instead of destroying, and the Obsidian sync uses a database login that can't delete anything.
+- **Readable and fixable.** Optional two-way sync with Obsidian or Notion: every memory is a note or a database row. Edit it and every AI sees the correction. Delete it and they all forget.
+- **Safe by default.** One secret key guards the server, "forget" archives instead of destroying, and the Obsidian and Notion syncs use a database login that can't delete anything.
 
 ## What it costs: $0
 
@@ -231,6 +232,53 @@ It works the other way too: when an AI saves something, a note appears, and when
 - **Safety:** if more than 30% of synced notes vanish at once (vault moved, iCloud hiccup), deletions are skipped for that run. Notes that iCloud has offloaded from your device are left alone.
 - **Where it runs:** the sync runs on your computer. While it's off, edits wait until it's back on. The memory server itself is always available to your AI tools.
 
+## Notion sync (optional)
+
+The same idea as the Obsidian sync, for a Notion database. Every memory is a row with its name, the memory text, category, tags, importance, source and last update. A small script keeps it and the database in step, both ways, every 5 minutes.
+
+| In Notion you... | Every connected AI then... |
+|---|---|
+| edit a row's Memory, Category, Tags or Importance | sees the corrected memory |
+| rename a row | sees the new title |
+| add a row with some Memory text | learns a new memory |
+| delete a row | forgets it (archived, recoverable) |
+
+When an AI saves something, a row appears, and when an AI forgets something, its row goes to Notion's trash. You can use Notion's own views, filters and sorts on the database however you like. You can run the Obsidian and Notion syncs side by side.
+
+### Set it up
+
+1. **Create a limited database login**, as in step 1 of [the Obsidian sync](#set-it-up). If you already made one for Obsidian, use the same connection string.
+
+2. **Create a Notion integration:** go to [notion.so/profile/integrations](https://www.notion.so/profile/integrations), create an **internal** integration for your workspace, and copy its secret.
+
+3. **Share a page with it:** make a page for Mnemon in Notion (or pick an existing one), then **⋯ → Connections** and add your integration. Copy the page's ID: the 32 characters at the end of its link.
+
+4. **Configure the sync:**
+
+   ```bash
+   cd notion-sync
+   npm install
+   cp .env.example .env
+   ```
+
+   In `.env`, set `DATABASE_URL` to the connection string (with `sslmode=verify-full`), `NOTION_TOKEN` to the integration secret, and `NOTION_PARENT_PAGE_ID` to the page ID. The first sync creates a **Mnemon** database inside that page. To use a database you already have instead, set `NOTION_DATABASE_ID`; missing columns are added for you.
+
+5. **Preview, then run it once:**
+
+   ```bash
+   npm run preview   # shows what it would do, changes nothing
+   npm run sync
+   ```
+
+6. **Run it automatically**, the same way as the Obsidian sync: `./install-macos.sh` on macOS, a cron entry on Linux (`*/5 * * * * cd /path/to/mnemon/notion-sync && node sync.mjs >> sync.log 2>&1`), or a Task Scheduler task on Windows.
+
+### Good to know
+
+- **Conflicts:** if you and an AI change the same memory between two syncs, your Notion edit wins.
+- **Leave the Mnemon ID column alone.** It links each row to its memory. A row without one is treated as new.
+- **Safety:** if more than 30% of synced rows vanish at once (database moved, integration unshared), deletions are skipped for that run. A row moved out of the database stops syncing but its memory is kept.
+- **Speed:** Notion allows about 3 requests a second, so the first sync of a few hundred memories takes a couple of minutes. Later syncs only touch what changed.
+
 ## Search
 
 `recall` uses Postgres full-text search (with stemming, so "deploying" matches "deploy") ranked together with trigram similarity, then falls back to word-by-word fuzzy matching so typos like "cofee" still find "coffee". It's free and fast, and the AI calling it compensates by trying a few phrasings.
@@ -242,9 +290,9 @@ What it can't do is match meaning without shared words: "what do I drink in the 
 - **Your data stays in your database.** The server never sends memories anywhere except to the client that asked. The AI tools you connect do see the memories they read, under their own privacy terms.
 - **One secret key** protects the server: compared in constant time, minimum 32 characters, accepted as `Authorization: Bearer`, an `x-api-key` header, or a `?key=` URL parameter for clients that can't send headers. Prefer headers where you can. A URL with the key in it is a password.
 - **Rotate the key** if it leaks, for example on a screen recording. See [Rotating your key](#rotating-your-key).
-- **Never store secrets.** The server tells AIs not to save passwords or API keys, but they can make mistakes, so review your memories now and then (Obsidian makes this easy).
+- **Never store secrets.** The server tells AIs not to save passwords or API keys, but they can make mistakes, so review your memories now and then (Obsidian or Notion makes this easy).
 - **Nothing is destroyed by tools:** `forget` archives. To permanently delete archived memories, run `DELETE FROM memories WHERE archived_at IS NOT NULL;` yourself.
-- **Least privilege:** the Obsidian sync's database login can't delete rows or read other tables.
+- **Least privilege:** the Obsidian and Notion syncs' database login can't delete rows or read other tables. The Notion integration only sees the pages you share with it.
 
 ### Rotating your key
 
@@ -260,7 +308,7 @@ mnemon add cursor
 mnemon connect claude-ai --copy   # then remove and re-add your Mnemon connector on claude.ai with this URL
 ```
 
-Tools you haven't reconnected get `401 Unauthorized` until you do. The Obsidian sync uses its own database login, not this key, so it keeps working.
+Tools you haven't reconnected get `401 Unauthorized` until you do. The Obsidian and Notion syncs use their own database login, not this key, so they keep working.
 
 ## Updating
 
@@ -282,12 +330,13 @@ npm run deploy
 | HTTP 402 from Neon | A free-plan monthly limit was reached. It resets next month. Very unlikely for personal use. |
 | The AI answers without using memory | See [step 7](#7-make-sure-your-ai-actually-uses-it). Also check the connector is switched on in that chat. |
 | Obsidian notes aren't updating | Check `obsidian-sync/sync.log`. Run `npm run sync` in `obsidian-sync` to see errors directly. |
+| Notion rows aren't updating | Check `notion-sync/sync.log`. `Notion ... 404` means the page or database isn't shared with your integration: open it in Notion, then **⋯ → Connections** and add it. |
 
 ## Roadmap ideas
 
 - OAuth sign-in, so clients like claude.ai don't need the key in the URL
 - Optional semantic search with pgvector
-- A small web page for browsing and editing memories without Obsidian
+- A small web page for browsing and editing memories without Obsidian or Notion
 
 Contributions welcome. Open an issue or a pull request.
 
