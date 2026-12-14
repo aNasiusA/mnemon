@@ -183,7 +183,7 @@ Then paste the lists into a chat with any connected AI and ask it to save them w
 | Tool | What it does |
 |---|---|
 | `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat, with a one-line `context` of what the chat is about. To save tokens it sends your important rules in full (lower-importance rules only when the chat is about their topic), core facts and memories that match the context as one-line pointers, and everything else as titles only. |
-| `recall` | Searches memories (full-text + fuzzy, so small typos still match) and returns one-line pointers: id, title and the start of the text. Optional category and tag filters. |
+| `recall` | Searches memories (full-text + fuzzy, so small typos still match) and returns one-line pointers: id, title and the start of the text. Takes up to 4 `alternatives` (synonyms or other phrasings) in the same call. Optional category and tag filters. |
 | `get_memory` | Reads memories in full by id, so an AI only loads the ones it needs. |
 | `remember` | Saves one fact with a short title, category, tags, importance (1-5), the name of the tool saving it, and whether you said it (`stated`) or the AI worked it out (`inferred`). Warns about near-duplicates. |
 | `update_memory` | Changes an existing memory by id. |
@@ -204,7 +204,7 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 | `ownmind status` | Checks the server and counts your memories. |
 | `ownmind connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
 | `ownmind add <tool>` | Installs OwnMind into `vscode`, `cursor` or `claude-code` directly. Other servers in their config are kept, and the old file is saved as `.bak`. |
-| `ownmind recall <query>` | Searches your memory. |
+| `ownmind recall <query>` | Searches your memory. `--also a,b` adds other phrasings. |
 | `ownmind get <id...>` | Reads memories in full, e.g. `ownmind get 42 57`. |
 | `ownmind remember <text>` | Saves a fact. Options: `--title`, `--category`, `--tags a,b`, `--importance 1-5`. |
 | `ownmind list` | Shows the newest memories. Options: `--category`, `--tag`, `--limit`. |
@@ -334,7 +334,7 @@ When an AI saves something, a row appears, and when an AI forgets something, its
 
 ## Search
 
-`recall` uses Postgres full-text search (with stemming, so "deploying" matches "deploy") ranked together with trigram similarity, then falls back to word-by-word fuzzy matching so typos like "cofee" still find "coffee". It's free and fast, and the AI calling it compensates by trying a few phrasings.
+`recall` uses Postgres full-text search (with stemming, so "deploying" matches "deploy") ranked together with trigram similarity, then falls back to word-by-word fuzzy matching so typos like "cofee" still find "coffee". It's free and fast. To find things by meaning without paying for embeddings, it leans on the AI at both ends: `recall` takes synonyms and other phrasings in one call, and `remember` asks for a few search words the text doesn't use as tags, so "workout plan" can find a memory tagged `gym`.
 
 What it can't do is match meaning without shared words: "what do I drink in the morning" won't find "prefers oat milk flat whites". If you want that, you can add an embedding column with [pgvector](https://neon.com/docs/extensions/pgvector) and an embedding model. Neon's AI Gateway offers embedding models but requires prepaid credits, which is why it's not the default here.
 

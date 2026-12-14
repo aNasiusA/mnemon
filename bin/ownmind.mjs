@@ -585,6 +585,7 @@ const commands = {
     if (!query) fail(`What should I look for? e.g. ${bold('ownmind recall "coffee order"')}`);
     const a = { query, limit: Number(flags.limit ?? 10) };
     if (flags.category) a.category = flags.category;
+    if (flags.also) a.alternatives = String(flags.also).split(",").map((t) => t.trim()).filter(Boolean).slice(0, 4);
     console.log(pretty(await tool(readConfig(), "recall", a)));
   },
 
@@ -667,7 +668,7 @@ ${bold("Connect a tool")}
   ${dim("tools: vscode (copilot), cursor, windsurf, claude-code, claude-ai, other")}
 
 ${bold("Use your memory")}
-  ownmind recall <query>             search, e.g. ownmind recall "coffee order"
+  ownmind recall <query>             search, e.g. ownmind recall "coffee order"  ${dim("[--also a,b --category --limit]")}
   ownmind get <id...>                read memories in full, e.g. ownmind get 42 57
   ownmind remember <text>            save a fact  ${dim("[--title --category --tags a,b --importance 1-5]")}
   ownmind list                       newest memories  ${dim("[--category --tag --limit]")}
