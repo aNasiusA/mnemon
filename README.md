@@ -51,9 +51,11 @@ Check [neon.com/pricing](https://neon.com/pricing) for current numbers. Search u
 ### Quick setup
 
 ```bash
-npm install -g ownmind     # or: pnpm add -g ownmind, or: bun add -g ownmind
+npm install -g github:aNasiusA/ownmind     # or: pnpm add -g, or: bun add -g, with the same github:... name
 ownmind init
 ```
+
+OwnMind installs straight from this repository for now; it's coming to npm as `ownmind`. Until then, don't run `npm install -g ownmind`: that name isn't published yet.
 
 `ownmind init` does every step below for you:
 
@@ -122,7 +124,7 @@ The server is live about 20 seconds after the command finishes.
 The `ownmind` command does this for you. Install it and log in once:
 
 ```bash
-npm install -g ownmind
+npm install -g github:aNasiusA/ownmind
 npm run connect-info   # prints your server URL; copy the one ending in ?key=...
 ownmind login           # paste that URL
 ```
@@ -363,7 +365,7 @@ Tools you haven't reconnected get `401 Unauthorized` until you do. The Obsidian 
 ## Updating
 
 ```bash
-npm install -g ownmind@latest
+npm install -g github:aNasiusA/ownmind
 ownmind update
 ```
 
@@ -373,7 +375,7 @@ ownmind update
 
 OwnMind was called Mnemon until version 2.0. Your server, database and memories don't change, and every connected AI tool keeps working, because the URL and key stay the same.
 
-- **The command is now `ownmind`.** Run `npm install -g ownmind` (or `npm link` again in your clone). Your saved login moves from `~/.config/mnemon` to `~/.config/ownmind` the first time you run it, and `MNEMON_URL` and `MNEMON_KEY` still work.
+- **The command is now `ownmind`.** Run `npm install -g github:aNasiusA/ownmind` (or `npm link` again in your clone). Your saved login moves from `~/.config/mnemon` to `~/.config/ownmind` the first time you run it, and `MNEMON_URL` and `MNEMON_KEY` still work.
 - **Tool setups:** `ownmind add <tool>` replaces the old `mnemon` entry with an `ownmind` one. The old entries keep working if you leave them.
 - **Obsidian and Notion sync:** nothing to do. Notes with the old marker line are still read, and the Notion `Mnemon ID` column is renamed to `OwnMind ID` on the next sync. On macOS, run `./install-macos.sh` again to swap the scheduled job to the new name.
 - **Web UI:** you'll be asked to sign in once more.
