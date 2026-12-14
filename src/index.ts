@@ -1,7 +1,7 @@
 // OwnMind: one long-term memory MCP server every AI tool can read from and write to.
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -46,11 +46,74 @@ const list = (rows: Row[], empty: string) => text(rows.length ? rows.map(fmt).jo
 const pointers = (rows: Row[], empty: string) =>
   text(rows.length ? rows.map(pointer).join("\n") + "\n\nCall get_memory with the ids you need to read them in full." : empty);
 
+// ---- Conflicts. OwnMind can tell two memories share a topic, not that they disagree, so the AI saving a memory
+// says which ones it contradicts (`replaces`) and the user's rules pick the winner:
+//   1. same provenance: the newer one wins
+//   2. new one stated, old one inferred: the new one wins
+//   3. new one inferred, old one stated: at importance 1-3 the stated one stays and the new one is archived;
+//      at 4-5 (user and preference memories always count as 4+) the user decides in the web UI's Review,
+//      and until they do, the new one stays out of recall and the profile.
+// Losers are archived, never deleted, and every decision is logged in the conflicts table.
+const NOT_IN_REVIEW = "NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.newer_id = memories.id AND c.resolved_at IS NULL)";
+const IN_USE = `archived_at IS NULL AND ${NOT_IN_REVIEW}`;
+
+async function transaction<T>(work: (db: PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query("BEGIN");
+    const result = await work(db);
+    await db.query("COMMIT");
+    return result;
+  } catch (e) {
+    await db.query("ROLLBACK");
+    throw e;
+  } finally {
+    db.release();
+  }
+}
+
+async function settle(db: PoolClient, newer: Row, ids: number[]): Promise<string[]> {
+  const archive = (id: string, reason: string) =>
+    db.query(`UPDATE memories SET archived_at = now(), archive_reason = $2, updated_at = now() WHERE id = $1`, [id, reason]);
+  const log = (old: Row, resolution: "use_newer" | "keep_existing" | null, reason: string | null = null) =>
+    db.query(
+      `INSERT INTO conflicts (existing_id, newer_id, reason, resolved_at, resolved_by, resolution)
+       VALUES ($1, $2, $3, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END, CASE WHEN $4::text IS NULL THEN NULL ELSE 'auto' END, $4)`,
+      [old.id, newer.id, reason, resolution]);
+
+  const { rows: olds } = await db.query<Row>(
+    `SELECT ${COLS} FROM memories WHERE archived_at IS NULL AND id = ANY($1::bigint[]) AND id <> $2 ORDER BY id FOR UPDATE`,
+    [ids, newer.id]);
+  const notes = ids.filter((id) => String(id) !== newer.id && !olds.some((o) => Number(o.id) === id))
+    .map((id) => `#${id} is not an active memory, so nothing was replaced.`);
+
+  for (const old of olds) {
+    if (newer.provenance === old.provenance || newer.provenance === "stated") {
+      await archive(old.id, `Replaced by #${newer.id}.`);
+      await log(old, "use_newer");
+      notes.push(`Replaced #${old.id}, which is now archived.`);
+      continue;
+    }
+    // The new one is inferred and contradicts something the user said.
+    const weight = Math.max(newer.importance, old.importance,
+      [newer, old].some((r) => r.category === "user" || r.category === "preference") ? 4 : 0);
+    if (weight <= 3) {
+      await archive(newer.id, `Contradicted #${old.id}, which the user stated.`);
+      await log(old, "keep_existing");
+      notes.push(`Not kept: it contradicts #${old.id}, which the user stated. Ask them; if it changed, save it again as stated.`);
+      break;   // the new memory is archived, so it replaces nothing else
+    }
+    await log(old, null, `An AI inferred this, and it contradicts #${old.id}, which you stated.`);
+    notes.push(`Sent to the user's review: it contradicts #${old.id}, which they stated. #${old.id} stays in use until they decide.`);
+  }
+  return notes;
+}
+
 // Full-text search first; fall back to fuzzy (trigram) matching so typos and partial words still hit
 // (unless fuzzy is false).
 async function search(query: string, opts: { category?: string; tags?: string[]; limit: number; fuzzy?: boolean }) {
   const params: unknown[] = [query, opts.limit];
-  let filter = "archived_at IS NULL";
+  let filter = IN_USE;
   if (opts.category) { params.push(opts.category); filter += ` AND category = $${params.length}`; }
   if (opts.tags?.length) { params.push(opts.tags); filter += ` AND tags && $${params.length}`; }
 
@@ -135,7 +198,7 @@ const titleOf = (r: Row) => `#${r.id} ${r.title ?? r.content.slice(0, 40).trim()
 async function profile(context: string | undefined, limit: number) {
   const { rows } = await pool.query<Row>(
     `SELECT ${COLS} FROM memories
-      WHERE archived_at IS NULL AND (category IN ('user','preference','feedback') OR importance >= 5)
+      WHERE ${IN_USE} AND (category IN ('user','preference','feedback') OR importance >= 5)
       ORDER BY CASE WHEN category = 'feedback' OR importance >= 5 THEN 0 ELSE 1 END,
                CASE category WHEN 'feedback' THEN 0 WHEN 'user' THEN 1 WHEN 'preference' THEN 2 ELSE 3 END,
                importance DESC, updated_at DESC
@@ -273,7 +336,7 @@ function createServer() {
       title: "Remember",
       description:
         "Save one durable fact about the user. Call PROACTIVELY, unasked, when they share a fact, preference, decision, correction or project update that will matter later. " +
-        "If a memory already covers it, use update_memory; if they contradict one, tell them. One self-contained fact per call. " +
+        "Recall first: if a memory already covers it, use update_memory; if the new fact contradicts one, pass its id in `replaces`. One self-contained fact per call. " +
         "Categories: user (who they are), preference, feedback (rules for working with them), project, reference (links, where things live), fact. " +
         "Returns similar memories so you can merge.",
       inputSchema: {
@@ -286,21 +349,27 @@ function createServer() {
         source: z.string().max(40).describe("Your tool's name, e.g. 'claude-code'."),
         provenance: z.enum(["stated", "inferred"]).default("inferred")
           .describe("stated = the user said it; inferred = you worked it out."),
+        replaces: z.array(z.number().int().positive()).max(5).optional(),
       },
     },
-    async ({ title, content, category, tags, importance, source, provenance }) => {
-      const similar = await search(content, { limit: 3 });
+    async ({ title, content, category, tags, importance, source, provenance, replaces }) => {
+      const similar = (await search(content, { limit: 3 })).filter((s) => !replaces?.includes(Number(s.id)));
       const exact = similar.find((s) => s.content.trim().toLowerCase() === content.trim().toLowerCase());
       if (exact) return text(`Already remembered as #${exact.id}. Nothing saved.`);
 
-      const { rows } = await pool.query<Row>(
-        `INSERT INTO memories (content, category, tags, importance, source, title, provenance)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLS}`,
-        [content.trim(), category, tags.map((t) => t.toLowerCase().trim()), importance, source, title.trim(), provenance],
-      );
-      let out = `Saved:\n${fmt(rows[0])}`;
+      const { saved, notes } = await transaction(async (db) => {
+        const { rows } = await db.query<Row>(
+          `INSERT INTO memories (content, category, tags, importance, source, title, provenance)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLS}`,
+          [content.trim(), category, tags.map((t) => t.toLowerCase().trim()), importance, source, title.trim(), provenance],
+        );
+        return { saved: rows[0], notes: replaces?.length ? await settle(db, rows[0], replaces) : [] };
+      });
+      let out = `Saved:\n${fmt(saved)}`;
+      if (notes.length) out += `\n\n${notes.join("\n")}`;
       if (similar.length)
-        out += `\n\nSimilar memories that may overlap (read with get_memory, then consider update_memory or forget):\n${similar.map(pointer).join("\n")}`;
+        out += `\n\nSimilar memories (read with get_memory; if #${saved.id} contradicts one, call update_memory on #${saved.id} with replaces):\n` +
+          similar.map(pointer).join("\n");
       return text(out);
     },
   );
@@ -319,11 +388,12 @@ function createServer() {
         importance: z.number().int().min(1).max(5).optional(),
         source: z.string().max(40).optional(),
         provenance: z.enum(["stated", "inferred"]).optional(),
+        replaces: z.array(z.number().int().positive()).max(5).optional(),
       },
       annotations: { idempotentHint: true },
     },
-    async ({ id, title, content, category, tags, importance, source, provenance }) => {
-      const { rows } = await pool.query<Row>(
+    async ({ id, title, content, category, tags, importance, source, provenance, replaces }) => transaction(async (db) => {
+      const { rows } = await db.query<Row>(
         `UPDATE memories SET
            content    = COALESCE($2, content),
            category   = COALESCE($3, category),
@@ -336,8 +406,10 @@ function createServer() {
          WHERE id = $1 AND archived_at IS NULL RETURNING ${COLS}`,
         [id, content?.trim() ?? null, category ?? null, tags?.map((t) => t.toLowerCase().trim()) ?? null, importance ?? null, source ?? null, title?.trim() ?? null, provenance ?? null],
       );
-      return text(rows[0] ? `Updated:\n${fmt(rows[0])}` : `No active memory #${id}.`);
-    },
+      if (!rows[0]) return text(`No active memory #${id}.`);
+      const notes = replaces?.length ? await settle(db, rows[0], replaces) : [];
+      return text(`Updated:\n${fmt(rows[0])}${notes.length ? `\n\n${notes.join("\n")}` : ""}`);
+    }),
   );
 
   server.registerTool(

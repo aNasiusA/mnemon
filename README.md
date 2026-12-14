@@ -185,8 +185,8 @@ Then paste the lists into a chat with any connected AI and ask it to save them w
 | `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat, with a one-line `context` of what the chat is about. To save tokens it sends your important rules in full (lower-importance rules only when the chat is about their topic), core facts and memories that match the context as one-line pointers, and everything else as titles only. Only rules you stated count: one an AI inferred is shown as unconfirmed, never loaded in full. |
 | `recall` | Searches memories (full-text + fuzzy, so small typos still match) and returns one-line pointers: id, title and the start of the text. Takes up to 4 `alternatives` (synonyms or other phrasings) in the same call. Optional category and tag filters. |
 | `get_memory` | Reads memories in full by id, so an AI only loads the ones it needs. |
-| `remember` | Saves one fact with a short title, category, tags, importance (1-5), the name of the tool saving it, and whether you said it (`stated`) or the AI worked it out (`inferred`). Warns about near-duplicates. |
-| `update_memory` | Changes an existing memory by id. |
+| `remember` | Saves one fact with a short title, category, tags, importance (1-5), the name of the tool saving it, and whether you said it (`stated`) or the AI worked it out (`inferred`). Warns about near-duplicates. Takes `replaces`, the ids of memories the new fact contradicts (see [Conflicts](#conflicts)). |
+| `update_memory` | Changes an existing memory by id. Also takes `replaces`. |
 | `forget` | Archives a memory and records why. Every tool stops seeing it, but it can be restored. |
 | `list_memories` | Browses memories by category or tag, for reviews and clean-ups. |
 
@@ -331,6 +331,19 @@ When an AI saves something, a row appears, and when an AI forgets something, its
 - **Leave the OwnMind ID column alone.** It links each row to its memory. A row without one is treated as new.
 - **Safety:** if more than 30% of synced rows vanish at once (database moved, integration unshared), deletions are skipped for that run. A row moved out of the database stops syncing but its memory is kept.
 - **Speed:** Notion allows about 3 requests a second, so the first sync of a few hundred memories takes a couple of minutes. Later syncs only touch what changed.
+
+## Conflicts
+
+OwnMind can tell that two memories share a topic, but not that they disagree, so the AI saving a memory says which ones it contradicts (`replaces`). Your rules then pick the winner:
+
+| New memory vs. the one it contradicts | What happens |
+|---|---|
+| Both stated, or both inferred | The newer one wins. |
+| New is stated, old is inferred | The new one wins. |
+| New is inferred, old is stated, importance 1-3 | The stated one stays; the new one is archived and the AI is told to ask you. |
+| New is inferred, old is stated, importance 4-5 | It goes to **Review** in the web UI. The stated one stays in use, and the new one is left out of `recall` and the profile until you decide. |
+
+Importance is the higher of the two, and `user` and `preference` memories always count as 4 or more. The one that loses is archived, never deleted, and every decision is listed under Review's settled tab.
 
 ## Search
 
