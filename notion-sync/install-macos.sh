@@ -3,7 +3,7 @@
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 NODE="$(command -v node)"
-LABEL="local.mnemon.notion-sync"
+LABEL="local.ownmind.notion-sync"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 [ -f "$DIR/.env" ] || { echo "Create $DIR/.env first (copy .env.example)."; exit 1; }
 [ -d "$DIR/node_modules" ] || (cd "$DIR" && npm install --silent)
@@ -22,6 +22,9 @@ cat > "$PLIST" <<PL
   <key>ProcessType</key><string>Background</string>
 </dict></plist>
 PL
+# Stop and remove the agent from before the rename to OwnMind, if there is one.
+launchctl bootout "gui/$(id -u)/local.mnemon.notion-sync" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/local.mnemon.notion-sync.plist"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "✓ Sync scheduled every 5 minutes. Log: $DIR/sync.log"

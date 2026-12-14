@@ -187,7 +187,7 @@ function page(title: string, nonce: string, body: unknown) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>${title} · Mnemon</title>
+<title>${title} · OwnMind</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap">
@@ -209,7 +209,7 @@ function shell(opts: { title: string; nonce: string; active: Active; counts: Cou
 <nav class="side" aria-label="Main">
   <div class="brand">
     <div class="mark">${ico("brain", 17)}</div>
-    <div><span style="font-weight:600">Mnemon</span><small>${counts.total} memories</small></div>
+    <div><span style="font-weight:600">OwnMind</span><small>${counts.total} memories</small></div>
   </div>
   <div class="nav top">
     <a href="/app/memories"${cur(active === "memories" && !opts.category)}>${ico("library")}All memories<span class="n">${counts.total}</span></a>
@@ -231,10 +231,10 @@ export function loginView(nonce: string, opts: { error?: string; off?: boolean; 
   return page("Sign in", nonce, html`<div class="login"><main>
   <div class="top">
     <div class="mark">${ico("brain", 24)}</div>
-    <div><h1>Sign in to Mnemon</h1><p class="sub">Your long-term memory, in one place.</p></div>
+    <div><h1>Sign in to OwnMind</h1><p class="sub">Your long-term memory, in one place.</p></div>
   </div>
   ${opts.off
-    ? html`<div class="error">The web UI is off until it has a password. Run <code>mnemon ui password</code> in a terminal, or add <code>UI_PASSWORD</code> (12 or more characters) to <code>.env.local</code> and run <code>npm run deploy</code>.</div>`
+    ? html`<div class="error">The web UI is off until it has a password. Run <code>ownmind ui password</code> in a terminal, or add <code>UI_PASSWORD</code> (12 or more characters) to <code>.env.local</code> and run <code>npm run deploy</code>.</div>`
     : html`<form method="post" action="/app/login">
     ${opts.error ? html`<div class="error" role="alert">${opts.error}</div>` : ""}
     <input type="hidden" name="next" value="${opts.next ?? ""}">

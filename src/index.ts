@@ -1,4 +1,4 @@
-// Mnemon: one long-term memory MCP server every AI tool can read from and write to.
+// OwnMind: one long-term memory MCP server every AI tool can read from and write to.
 import { timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { Pool } from "pg";
@@ -120,7 +120,7 @@ async function profile(context: string | undefined, limit: number) {
 
 function createServer() {
   const server = new McpServer(
-    { name: "mnemon", version: "1.4.0" },
+    { name: "ownmind", version: "2.0.0" },
     {
       instructions:
         "This is the user's central, long-term memory shared across all of their AI tools. " +
@@ -142,7 +142,7 @@ function createServer() {
         "Do not mention that you called it unless asked.",
       inputSchema: {
         context: z.string().max(PROFILE.contextChars * 4).optional()
-          .describe("One line on what this chat is about, from the user's first message, e.g. 'fixing a Hono route in mnemon'. Brings in memories that matter for it. Leave out if the message says nothing yet."),
+          .describe("One line on what this chat is about, from the user's first message, e.g. 'fixing a Hono route in ownmind'. Brings in memories that matter for it. Leave out if the message says nothing yet."),
         limit: z.number().int().min(1).max(200).default(60).describe("Most memories to list, counting titles."),
       },
       annotations: { readOnlyHint: true },
@@ -307,7 +307,7 @@ function authorized(req: Request): boolean {
 
 const app = new Hono();
 
-app.get("/", (c) => c.text("Mnemon MCP server. Connect MCP clients to /mcp. The web UI is at /app."));
+app.get("/", (c) => c.text("OwnMind MCP server. Connect MCP clients to /mcp. The web UI is at /app."));
 app.route("/app", createUi(pool, { authorized }));
 
 app.on(["GET", "DELETE"], "/mcp", (c) =>

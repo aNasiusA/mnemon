@@ -1,17 +1,17 @@
-# Mnemon
+# OwnMind
 
 **One long-term memory for all your AI tools. Self-hosted, free, and yours.**
 
-*Mnemon* (from the Greek *mnēmōn*, "mindful, remembering").
+*Formerly Mnemon.*
 
 Claude remembers some things. ChatGPT remembers other things. Gemini, Cursor and Claude Code each keep their own scraps. None of them share, and all of it lives on someone else's servers, where you can't really see it, fix it or take it with you.
 
-**Mnemon** is a small [MCP](https://modelcontextprotocol.io) server that gives every AI tool you use **one shared memory**, stored in **your own Postgres database**. It runs serverless on [Neon](https://neon.com)'s free plan, so it costs nothing, and an optional sync turns every memory into a note in your [Obsidian](https://obsidian.md) vault or a row in a [Notion](https://www.notion.com) database, where you can read, edit and delete what your AIs know about you.
+**OwnMind** is a small [MCP](https://modelcontextprotocol.io) server that gives every AI tool you use **one shared memory**, stored in **your own Postgres database**. It runs serverless on [Neon](https://neon.com)'s free plan, so it costs nothing, and an optional sync turns every memory into a note in your [Obsidian](https://obsidian.md) vault or a row in a [Notion](https://www.notion.com) database, where you can read, edit and delete what your AIs know about you.
 
 ```
  Claude Code ─┐                                         ┌─ Obsidian vault (optional)
- claude.ai ───┤                                         │   Mnemon/
- Claude app ──┼──► MCP over HTTPS ──►   mnemon  ──► Postgres  ├─ About me/
+ claude.ai ───┤                                         │   OwnMind/
+ Claude app ──┼──► MCP over HTTPS ──►  ownmind  ──► Postgres  ├─ About me/
  Cursor ──────┤      (your API key)   (Neon Function)  (Neon) │  ├─ Preferences/
  any MCP tool ┘                                         └─ ...  two-way sync every 5 min
                                                    (or a Notion database, same idea)
@@ -51,8 +51,8 @@ Check [neon.com/pricing](https://neon.com/pricing) for current numbers. Search u
 ### 1. Get the code
 
 ```bash
-git clone https://github.com/aNasiusA/mnemon.git
-cd mnemon
+git clone https://github.com/aNasiusA/ownmind.git
+cd ownmind
 npm install
 ```
 
@@ -61,7 +61,7 @@ npm install
 Neon Functions run in a few regions only: `aws-us-east-1`, `aws-us-east-2`, `aws-eu-central-1` or `aws-ap-southeast-1`. Pick the one closest to you:
 
 ```bash
-neon link --project-name mnemon --region-id aws-eu-central-1 -y
+neon link --project-name ownmind --region-id aws-eu-central-1 -y
 ```
 
 This creates the project and writes its connection details to `.env.local` (git-ignored). If you belong to several Neon organizations, `-y` prints their ids instead: re-run with `--org-id <id>`.
@@ -96,37 +96,37 @@ The server is live about 20 seconds after the command finishes.
 
 ### 6. Connect your AI tools
 
-The `mnemon` command does this for you. Install it from your clone and log in once:
+The `ownmind` command does this for you. Install it from your clone and log in once:
 
 ```bash
 npm link
 npm run connect-info   # prints your server URL; copy the one ending in ?key=...
-mnemon login           # paste that URL
+ownmind login           # paste that URL
 ```
 
-Then add Mnemon to each tool:
+Then add OwnMind to each tool:
 
 ```bash
-mnemon add claude-code   # Claude Code, for every project
-mnemon add vscode        # VS Code / GitHub Copilot
-mnemon add cursor        # Cursor
-mnemon connect           # setups for everything else, with your key hidden
+ownmind add claude-code   # Claude Code, for every project
+ownmind add vscode        # VS Code / GitHub Copilot
+ownmind add cursor        # Cursor
+ownmind connect           # setups for everything else, with your key hidden
 ```
 
-`mnemon connect <tool> --copy` puts a ready-to-paste setup on your clipboard without printing your key, so it's safe to run while sharing your screen. See [Command line](#command-line) for everything else it does.
+`ownmind connect <tool> --copy` puts a ready-to-paste setup on your clipboard without printing your key, so it's safe to run while sharing your screen. See [Command line](#command-line) for everything else it does.
 
 To do it by hand instead, `npm run connect-info` prints ready-to-paste settings for each kind of client (they contain your key, so treat the output like a password).
 
 **Claude Code:** run the `claude mcp add ...` line it prints. `--scope user` makes it available in every project.
 
-**claude.ai (web, desktop and mobile):** Settings → Connectors → *Add custom connector*. Name it `Mnemon` and paste the URL that ends in `?key=...`. Leave the OAuth fields empty. It then follows your account to the Claude desktop and mobile apps. In each chat, make sure it's switched on in the tools menu.
+**claude.ai (web, desktop and mobile):** Settings → Connectors → *Add custom connector*. Name it `OwnMind` and paste the URL that ends in `?key=...`. Leave the OAuth fields empty. It then follows your account to the Claude desktop and mobile apps. In each chat, make sure it's switched on in the tools menu.
 
 **Cursor, VS Code, Windsurf and other clients that accept headers:** add an HTTP / streamable-HTTP MCP server with the URL and the header `Authorization: Bearer <your key>`. For example, Cursor's `~/.cursor/mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "mnemon": {
+    "ownmind": {
       "url": "https://<your-function-url>/mcp",
       "headers": { "Authorization": "Bearer <your key>" }
     }
@@ -140,7 +140,7 @@ To do it by hand instead, `npm run connect-info` prints ready-to-paste settings 
 
 The server's tool descriptions already tell AIs to load your profile at the start of each chat. Two tools need an extra nudge because they load their own built-in memory first:
 
-- **claude.ai:** its built-in memory is loaded into every chat before any tool runs, so Claude may answer from that instead. Turn it into a signpost: in a new chat, say *"Replace your saved memories about me with one rule: at the start of every chat call Mnemon's get_profile, call recall before answering anything about me, and save new facts with Mnemon's remember instead of your built-in memory."* Or turn built-in memory off under Settings → Capabilities.
+- **claude.ai:** its built-in memory is loaded into every chat before any tool runs, so Claude may answer from that instead. Turn it into a signpost: in a new chat, say *"Replace your saved memories about me with one rule: at the start of every chat call OwnMind's get_profile, call recall before answering anything about me, and save new facts with OwnMind's remember instead of your built-in memory."* Or turn built-in memory off under Settings → Capabilities.
 - **Claude Code:** optionally add the same rule to `~/.claude/CLAUDE.md`.
 
 Test it with *"What do you know about me?"* in a new chat. You should see it call `get_profile`.
@@ -168,28 +168,28 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 
 ## Command line
 
-`mnemon` connects your tools and lets you use your memory from a terminal. It has no dependencies beyond Node 22, and keeps your URL and key in `~/.config/mnemon/config.json`, readable only by you.
+`ownmind` connects your tools and lets you use your memory from a terminal. It has no dependencies beyond Node 22, and keeps your URL and key in `~/.config/ownmind/config.json`, readable only by you.
 
 | Command | What it does |
 |---|---|
-| `mnemon login` | Saves your server URL and key (the key is typed hidden). `--from-env-local` reads them from your own deployment (run it in your Mnemon folder); `--from-claude-code` reuses the setup already in Claude Code. |
-| `mnemon status` | Checks the server and counts your memories. |
-| `mnemon connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
-| `mnemon add <tool>` | Installs Mnemon into `vscode`, `cursor` or `claude-code` directly. Other servers in their config are kept, and the old file is saved as `.bak`. |
-| `mnemon recall <query>` | Searches your memory. |
-| `mnemon remember <text>` | Saves a fact. Options: `--title`, `--category`, `--tags a,b`, `--importance 1-5`. |
-| `mnemon list` | Shows the newest memories. Options: `--category`, `--tag`, `--limit`. |
-| `mnemon profile [context]` | Shows what every AI loads at the start of a chat, e.g. `mnemon profile "fixing a Hono route"`. |
-| `mnemon forget <id>` | Archives a memory. |
-| `mnemon ui` | Opens the [web UI](#web-ui) in your browser. |
-| `mnemon ui password` | Changes the web UI password (typed hidden, twice). `--password-stdin` reads it from a pipe instead. |
-| `mnemon logout` | Removes the saved key from this computer. |
+| `ownmind login` | Saves your server URL and key (the key is typed hidden). `--from-env-local` reads them from your own deployment (run it in your OwnMind folder); `--from-claude-code` reuses the setup already in Claude Code. |
+| `ownmind status` | Checks the server and counts your memories. |
+| `ownmind connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
+| `ownmind add <tool>` | Installs OwnMind into `vscode`, `cursor` or `claude-code` directly. Other servers in their config are kept, and the old file is saved as `.bak`. |
+| `ownmind recall <query>` | Searches your memory. |
+| `ownmind remember <text>` | Saves a fact. Options: `--title`, `--category`, `--tags a,b`, `--importance 1-5`. |
+| `ownmind list` | Shows the newest memories. Options: `--category`, `--tag`, `--limit`. |
+| `ownmind profile [context]` | Shows what every AI loads at the start of a chat, e.g. `ownmind profile "fixing a Hono route"`. |
+| `ownmind forget <id>` | Archives a memory. |
+| `ownmind ui` | Opens the [web UI](#web-ui) in your browser. |
+| `ownmind ui password` | Changes the web UI password (typed hidden, twice). `--password-stdin` reads it from a pipe instead. |
+| `ownmind logout` | Removes the saved key from this computer. |
 
-Tools for `connect`: `vscode` (or `copilot`), `cursor`, `windsurf`, `claude-code`, `claude-ai` and `other`. Set `MNEMON_URL` and `MNEMON_KEY` to override the saved login, for example in scripts.
+Tools for `connect`: `vscode` (or `copilot`), `cursor`, `windsurf`, `claude-code`, `claude-ai` and `other`. Set `OWNMIND_URL` and `OWNMIND_KEY` to override the saved login, for example in scripts.
 
 ## Web UI
 
-Your server has a small web app at `/app`. Run `mnemon ui` to open it in your browser. It is off until it has a password: run `mnemon ui password`, or set `UI_PASSWORD` in `.env.local` and run `npm run deploy`.
+Your server has a small web app at `/app`. Run `ownmind ui` to open it in your browser. It is off until it has a password: run `ownmind ui password`, or set `UI_PASSWORD` in `.env.local` and run `npm run deploy`.
 
 | Screen | What you can do |
 |---|---|
@@ -198,7 +198,7 @@ Your server has a small web app at `/app`. Run `mnemon ui` to open it in your br
 | **Review** | Settle conflicts: keep the first memory, use the newer one, keep both, or edit them into one. The one you don't keep is archived. |
 | **Archive** | See why each memory was archived and restore it. |
 
-The web UI has its own password, separate from the API key your AI tools use. `mnemon ui password` changes it from any computer where the CLI is logged in, with no redeploy. It is stored as a scrypt hash in your database and from then on is used instead of `UI_PASSWORD`. Sessions last 12 hours, or 30 days if you tick "Keep me signed in". Changing the password or rotating the API key signs everyone out.
+The web UI has its own password, separate from the API key your AI tools use. `ownmind ui password` changes it from any computer where the CLI is logged in, with no redeploy. It is stored as a scrypt hash in your database and from then on is used instead of `UI_PASSWORD`. Sessions last 12 hours, or 30 days if you tick "Keep me signed in". Changing the password or rotating the API key signs everyone out.
 
 Every memory has a provenance: `stated` (you said it) or `inferred` (an AI worked it out). When you upgrade, `npm run setup-db` marks existing feedback, preferences and importance-5 memories as stated and the rest as inferred. Fix any that are wrong in the web UI.
 
@@ -234,7 +234,7 @@ It works the other way too: when an AI saves something, a note appears, and when
    cp .env.example .env
    ```
 
-   In `.env`, set `DATABASE_URL` to the connection string from step 1 (change `sslmode=require` to `sslmode=verify-full`), and `VAULT_DIR` to a folder inside your vault, for example `/Users/you/Obsidian/MyVault/Mnemon`.
+   In `.env`, set `DATABASE_URL` to the connection string from step 1 (change `sslmode=require` to `sslmode=verify-full`), and `VAULT_DIR` to a folder inside your vault, for example `/Users/you/Obsidian/MyVault/OwnMind`.
 
 3. **Preview, then run it once:**
 
@@ -245,13 +245,13 @@ It works the other way too: when an AI saves something, a note appears, and when
 
 4. **Run it automatically:**
    - **macOS:** `./install-macos.sh` installs a LaunchAgent that runs every 5 minutes and at login.
-   - **Linux:** add a cron entry: `*/5 * * * * cd /path/to/mnemon/obsidian-sync && node sync.mjs >> sync.log 2>&1`
+   - **Linux:** add a cron entry: `*/5 * * * * cd /path/to/ownmind/obsidian-sync && node sync.mjs >> sync.log 2>&1`
    - **Windows:** create a Task Scheduler task that runs `node sync.mjs` in this folder every 5 minutes.
 
 ### Good to know
 
 - **Conflicts:** if you and an AI change the same memory between two syncs, your Obsidian edit wins.
-- **Generated lines:** text below the `%% mnemon ... %%` line in a note (the related links) is regenerated on every sync, so edits there are not saved.
+- **Generated lines:** text below the `%% ownmind ... %%` line in a note (the related links) is regenerated on every sync, so edits there are not saved.
 - **Ignored files:** files starting with `_` (like `_Overview.md`) and files directly in the memory folder's root are not memories.
 - **Safety:** if more than 30% of synced notes vanish at once (vault moved, iCloud hiccup), deletions are skipped for that run. Notes that iCloud has offloaded from your device are left alone.
 - **Where it runs:** the sync runs on your computer. While it's off, edits wait until it's back on. The memory server itself is always available to your AI tools.
@@ -275,7 +275,7 @@ When an AI saves something, a row appears, and when an AI forgets something, its
 
 2. **Create a Notion integration:** go to [notion.so/profile/integrations](https://www.notion.so/profile/integrations), create an **internal** integration for your workspace, and copy its secret.
 
-3. **Share a page with it:** make a page for Mnemon in Notion (or pick an existing one), then **⋯ → Connections** and add your integration. Copy the page's ID: the 32 characters at the end of its link.
+3. **Share a page with it:** make a page for OwnMind in Notion (or pick an existing one), then **⋯ → Connections** and add your integration. Copy the page's ID: the 32 characters at the end of its link.
 
 4. **Configure the sync:**
 
@@ -285,7 +285,7 @@ When an AI saves something, a row appears, and when an AI forgets something, its
    cp .env.example .env
    ```
 
-   In `.env`, set `DATABASE_URL` to the connection string (with `sslmode=verify-full`), `NOTION_TOKEN` to the integration secret, and `NOTION_PARENT_PAGE_ID` to the page ID. The first sync creates a **Mnemon** database inside that page. To use a database you already have instead, set `NOTION_DATABASE_ID`; missing columns are added for you.
+   In `.env`, set `DATABASE_URL` to the connection string (with `sslmode=verify-full`), `NOTION_TOKEN` to the integration secret, and `NOTION_PARENT_PAGE_ID` to the page ID. The first sync creates a **OwnMind** database inside that page. To use a database you already have instead, set `NOTION_DATABASE_ID`; missing columns are added for you.
 
 5. **Preview, then run it once:**
 
@@ -294,12 +294,12 @@ When an AI saves something, a row appears, and when an AI forgets something, its
    npm run sync
    ```
 
-6. **Run it automatically**, the same way as the Obsidian sync: `./install-macos.sh` on macOS, a cron entry on Linux (`*/5 * * * * cd /path/to/mnemon/notion-sync && node sync.mjs >> sync.log 2>&1`), or a Task Scheduler task on Windows.
+6. **Run it automatically**, the same way as the Obsidian sync: `./install-macos.sh` on macOS, a cron entry on Linux (`*/5 * * * * cd /path/to/ownmind/notion-sync && node sync.mjs >> sync.log 2>&1`), or a Task Scheduler task on Windows.
 
 ### Good to know
 
 - **Conflicts:** if you and an AI change the same memory between two syncs, your Notion edit wins.
-- **Leave the Mnemon ID column alone.** It links each row to its memory. A row without one is treated as new.
+- **Leave the OwnMind ID column alone.** It links each row to its memory. A row without one is treated as new.
 - **Safety:** if more than 30% of synced rows vanish at once (database moved, integration unshared), deletions are skipped for that run. A row moved out of the database stops syncing but its memory is kept.
 - **Speed:** Notion allows about 3 requests a second, so the first sync of a few hundred memories takes a couple of minutes. Later syncs only touch what changed.
 
@@ -316,21 +316,21 @@ What it can't do is match meaning without shared words: "what do I drink in the 
 - **Rotate the key** if it leaks, for example on a screen recording. See [Rotating your key](#rotating-your-key).
 - **Never store secrets.** The server tells AIs not to save passwords or API keys, but they can make mistakes, so review your memories now and then (Obsidian or Notion makes this easy).
 - **Nothing is destroyed by tools:** `forget` archives. To permanently delete archived memories, run `DELETE FROM memories WHERE archived_at IS NOT NULL;` yourself.
-- **The web UI** uses its own password (12+ characters, set with `mnemon ui password` and stored as a scrypt hash, or `UI_PASSWORD`) and an HttpOnly, signed session cookie. Changing it needs your API key. Its forms only accept requests from your own server, and its pages can't be framed or cached.
+- **The web UI** uses its own password (12+ characters, set with `ownmind ui password` and stored as a scrypt hash, or `UI_PASSWORD`) and an HttpOnly, signed session cookie. Changing it needs your API key. Its forms only accept requests from your own server, and its pages can't be framed or cached.
 - **Least privilege:** the Obsidian and Notion syncs' database login can't delete rows or read other tables. The Notion integration only sees the pages you share with it.
 
 ### Rotating your key
 
-Run these in your Mnemon folder:
+Run these in your OwnMind folder:
 
 ```bash
 npm run keygen -- --rotate     # writes a new key to .env.local; the old one still works for now
 npm run deploy                 # the server switches to the new key; the old one stops working
-mnemon login --from-env-local  # the CLI picks up the new key
-mnemon add claude-code         # reconnect each tool you use
-mnemon add vscode
-mnemon add cursor
-mnemon connect claude-ai --copy   # then remove and re-add your Mnemon connector on claude.ai with this URL
+ownmind login --from-env-local  # the CLI picks up the new key
+ownmind add claude-code         # reconnect each tool you use
+ownmind add vscode
+ownmind add cursor
+ownmind connect claude-ai --copy   # then remove and re-add your OwnMind connector on claude.ai with this URL
 ```
 
 Tools you haven't reconnected get `401 Unauthorized` until you do. The Obsidian and Notion syncs use their own database login, not this key, so they keep working.
@@ -344,11 +344,20 @@ npm run setup-db   # applies any schema upgrades; safe to re-run
 npm run deploy
 ```
 
+### Coming from Mnemon
+
+OwnMind was called Mnemon until version 2.0. Your server, database and memories don't change, and every connected AI tool keeps working, because the URL and key stay the same.
+
+- **The command is now `ownmind`.** Run `npm link` again in your folder. Your saved login moves from `~/.config/mnemon` to `~/.config/ownmind` the first time you run it, and `MNEMON_URL` and `MNEMON_KEY` still work.
+- **Tool setups:** `ownmind add <tool>` replaces the old `mnemon` entry with an `ownmind` one. The old entries keep working if you leave them.
+- **Obsidian and Notion sync:** nothing to do. Notes with the old marker line are still read, and the Notion `Mnemon ID` column is renamed to `OwnMind ID` on the next sync. On macOS, run `./install-macos.sh` again to swap the scheduled job to the new name.
+- **Web UI:** you'll be asked to sign in once more.
+
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `401 Unauthorized` | The key in your client doesn't match `MEMORY_API_KEY`, often after a key rotation. Run `mnemon add <tool>` again, or `npm run connect-info` and re-paste. |
+| `401 Unauthorized` | The key in your client doesn't match `MEMORY_API_KEY`, often after a key rotation. Run `ownmind add <tool>` again, or `npm run connect-info` and re-paste. |
 | A change you just deployed doesn't show | New versions take about 20 seconds to go live after `npm run deploy`. |
 | `password authentication failed` when running scripts | Your Neon password changed (for example after a reset in the console). Run `neon env pull` to refresh `.env.local`. The deployed server gets fresh credentials automatically. |
 | Neon says Functions aren't available | The project is in a region without Functions. Create it in one of the regions listed in step 2. |
