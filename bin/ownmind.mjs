@@ -52,9 +52,16 @@ function readConfig() {
   return { ...c, from: CONFIG_FILE };
 }
 
+// The saved login: url and key, plus the server folder that `ownmind init` made (kept across logins to the same server).
+function savedConfig() {
+  try { return JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8")); } catch { return {}; }
+}
+
 function writeConfig(c) {
+  const before = savedConfig();
+  const dir = c.dir ?? (before.url === c.url ? before.dir : undefined);
   fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify({ url: c.url, key: c.key }, null, 2) + "\n", { mode: 0o600 });
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify({ url: c.url, key: c.key, ...(dir ? { dir } : {}) }, null, 2) + "\n", { mode: 0o600 });
   fs.chmodSync(CONFIG_FILE, 0o600);
 }
 
@@ -193,6 +200,128 @@ function findClient(name) {
   return id;
 }
 
+// ---------- your own server: `ownmind init` and `ownmind update`
+const PKG_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const SERVER_DIRS = ["src", "db", "scripts"];             // replaced as a whole on update
+const SERVER_FILES = ["neon.ts", ".env.example"];
+const REGIONS = [
+  ["aws-us-east-1", "US East, N. Virginia"], ["aws-us-east-2", "US East, Ohio"],
+  ["aws-eu-central-1", "Europe, Frankfurt"], ["aws-ap-southeast-1", "Asia Pacific, Singapore"],
+];
+const isWin = process.platform === "win32";
+
+// Runs a command in a folder. On Windows it goes through the shell so npm.cmd and neon.cmd resolve; arguments
+// are fixed words or ids we chose, never paths or anything typed by the user.
+function run(cmd, args, { cwd, capture = false, shell = isWin } = {}) {
+  const opts = { cwd, shell, encoding: "utf8", stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit" };
+  const r = shell ? spawnSync([cmd, ...args].join(" "), opts) : spawnSync(cmd, args, opts);
+  return { ok: !r.error && r.status === 0, out: r.stdout ?? "", err: r.stderr ?? "" };
+}
+const runNode = (script, args, cwd) => run(process.execPath, [script, ...args], { cwd, shell: false });
+
+const isServerDir = (d) => fs.existsSync(path.join(d, "neon.ts")) && fs.existsSync(path.join(d, "src", "index.ts"));
+const readEnvLocal = (d) => {
+  try { return fs.readFileSync(path.join(d, ".env.local"), "utf8"); } catch { return ""; }
+};
+const step = (n, total, s) => console.log(`\n${bold(`[${n}/${total}]`)} ${s}`);
+
+// The server's own package.json: just what it needs to run, deploy and be updated.
+function serverPackageJson() {
+  const p = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, "package.json"), "utf8"));
+  const { typecheck, ...scripts } = p.scripts;
+  return {
+    name: "ownmind-server", version: p.version, private: true,
+    description: "Your OwnMind server. Update it with: ownmind update",
+    type: "module", engines: p.engines, scripts, dependencies: p.dependencies,
+  };
+}
+
+// Copies this version of the server into a folder. Your .env.local, .neon and node_modules are left alone.
+function copyServer(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const d of SERVER_DIRS) {
+    fs.rmSync(path.join(dir, d), { recursive: true, force: true });
+    fs.cpSync(path.join(PKG_ROOT, d), path.join(dir, d), { recursive: true });
+  }
+  for (const f of SERVER_FILES) fs.copyFileSync(path.join(PKG_ROOT, f), path.join(dir, f));
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(serverPackageJson(), null, 2) + "\n");
+  const gi = path.join(dir, ".gitignore");
+  if (!fs.existsSync(gi)) fs.writeFileSync(gi, "node_modules/\n.env\n.env.local\n.env.*.local\n.neon\n");
+}
+
+function npmInstall(dir) {
+  if (!run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir }).ok)
+    fail(`npm install failed in ${dir}. Fix the error above, then run this again.`);
+}
+
+function deploy(dir) {
+  if (!run("neon", ["deploy", "--env", ".env.local"], { cwd: dir }).ok)
+    fail("The deploy failed. Fix the error above, then run this again: it picks up where it stopped.");
+}
+
+// Waits for a fresh deploy to answer (it takes about 20 seconds to go live).
+async function waitForServer(cfg) {
+  for (let i = 0; ; i++) {
+    try { return await rpc(cfg, "tools/list", {}); }
+    catch (e) {
+      if (!(e instanceof CliError) || i >= 11) throw e;
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  }
+}
+
+function needNeon() {
+  if (!run("neon", ["--version"], { capture: true }).ok)
+    fail(`The Neon CLI isn't installed. Run ${bold("npm install -g neon@latest")}, then this again.`);
+  if (run("neon", ["me", "-o", "json"], { capture: true }).ok) return;
+  console.log("  Sign in to Neon in the browser window that opens (a free account is enough).");
+  run("neon", ["login"]);
+  if (!run("neon", ["me", "-o", "json"], { capture: true }).ok) fail(`Not signed in to Neon. Run ${bold("neon login")}, then this again.`);
+}
+
+async function pick(question, options) {
+  options.forEach(([, label], i) => console.log(`  ${i + 1}. ${label}`));
+  const a = await ask(`${question} [1-${options.length}]: `, { noTty: "Pass it as a flag instead." });
+  const n = Number(a);
+  if (!Number.isInteger(n) || n < 1 || n > options.length) fail("That's not one of the numbers. Nothing changed.");
+  return options[n - 1][0];
+}
+
+async function setUiPassword(cfg, pw) {
+  let res;
+  try {
+    res = await fetch(new URL("app/api/password", serverBase(cfg)), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}` },
+      body: JSON.stringify({ password: pw }),
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch (e) {
+    fail(`Couldn't reach ${host(cfg.url)} (${e.cause?.code ?? e.name}). If the server was asleep, try again in a few seconds.`);
+  }
+  const isJson = (res.headers.get("content-type") ?? "").includes("application/json");
+  const body = isJson ? await res.json().catch(() => ({})) : {};
+  if (!isJson && (res.status === 401 || res.status === 404))   // an older server: no such endpoint
+    fail(`Your server doesn't support this yet. Run ${bold("ownmind update")} first.`);
+  if (!isJson) fail(`Server error (HTTP ${res.status}). If the server was asleep, try again in a few seconds.`);
+  if (res.status === 401) fail(`The server rejected your key. Run ${bold("ownmind login")} with the current key.`);
+  if (!res.ok) fail(body.error ?? `Server error (HTTP ${res.status}).`);
+}
+
+async function askNewPassword(noTty) {
+  const pw = await ask("Web UI password, 12+ characters (hidden, Enter to skip): ", { secret: true, noTty });
+  if (!pw) return "";
+  if (pw.length < 12) fail("Use at least 12 characters. Nothing changed.");
+  if ((await ask("Type it again: ", { secret: true, noTty })) !== pw) fail("The two passwords don't match. Nothing changed.");
+  return pw;
+}
+
+const newer = (a, b) => {   // is version a newer than b?
+  const [x, y] = [a, b].map((v) => v.split("-")[0].split(".").map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+};
+
 // ---------- prompts
 async function ask(question, { secret = false, noTty = "Use --url and --key-stdin instead." } = {}) {
   if (!process.stdin.isTTY) fail(`This needs an interactive terminal. ${noTty}`);
@@ -239,21 +368,131 @@ function fromClaudeCode() {
 }
 
 // Your own deployment: the key from .env.local (this folder, else the repo the CLI runs from) and the URL from Neon.
-function fromEnvLocal() {
-  const dirs = [process.cwd(), path.dirname(path.dirname(fileURLToPath(import.meta.url)))];
+function fromEnvLocal(only) {
+  const dirs = only ? [only] : [process.cwd(), PKG_ROOT];
   const dir = dirs.find((d) => fs.existsSync(path.join(d, ".env.local")));
   if (!dir) fail("No .env.local here. Run this from your OwnMind folder.");
   const line = fs.readFileSync(path.join(dir, ".env.local"), "utf8").split("\n").find((l) => l.startsWith("MEMORY_API_KEY="));
   const key = line?.slice("MEMORY_API_KEY=".length).trim().replace(/^["']|["']$/g, "");
   if (!key) fail(`No MEMORY_API_KEY in ${path.join(dir, ".env.local")}. Run: npm run keygen`);
   let base;
-  try { base = JSON.parse(execFileSync("neon", ["functions", "get", "memory", "-o", "json"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })).invocation_url; }
+  try { base = JSON.parse(run("neon", ["functions", "get", "memory", "-o", "json"], { cwd: dir, capture: true }).out).invocation_url; }
   catch { fail("Couldn't get your server URL from Neon. Is the neon CLI logged in, and has the server been deployed (npm run deploy)?"); }
   return { url: normalizeUrl(new URL("mcp", base.endsWith("/") ? base : base + "/").toString()).url, key };
 }
 
 // ---------- commands
 const commands = {
+  async init(args, flags) {
+    const dir = path.resolve(args[0] ?? "ownmind");
+    const total = 7;
+    console.log(`${bold("Setting up OwnMind")} in ${dir}`);
+    console.log(dim("Run this again any time: it picks up where it stopped."));
+
+    step(1, total, "Checking the Neon CLI");
+    const [major, minor] = process.versions.node.split(".").map(Number);
+    if (major < 22 || (major === 22 && minor < 20)) fail(`OwnMind needs Node.js 22.20 or newer (you have ${process.versions.node}).`);
+    needNeon();
+    ok("Neon CLI ready and signed in.");
+
+    step(2, total, "Copying the server");
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length && !isServerDir(dir))
+      fail(`${dir} already has other files in it. Pick another folder: ${bold("ownmind init <folder>")}`);
+    copyServer(dir);
+    npmInstall(dir);
+    ok(`Server code in ${dir}`);
+
+    step(3, total, "Creating your Neon project and database");
+    if (/^DATABASE_URL=/m.test(readEnvLocal(dir))) ok("Already linked to a Neon project.");
+    else {
+      const region = flags.region ?? (console.log("  Where should it run? Pick the region closest to you."), await pick("Region", REGIONS.map(([id, label]) => [id, `${label} ${dim(`(${id})`)}`])));
+      if (!REGIONS.some(([id]) => id === region)) fail(`Unknown region "${region}". Use one of: ${REGIONS.map(([id]) => id).join(", ")}.`);
+      let org = flags["org-id"];
+      if (!org) {
+        let orgs = [];
+        try { orgs = JSON.parse(run("neon", ["orgs", "list", "-o", "json"], { capture: true }).out); } catch {}
+        if (orgs.length > 1) org = await pick("Which Neon organization?", orgs.map((o) => [o.id, o.name]));
+      }
+      const link = ["link", "--project-name", "ownmind", "--region-id", region, "-y", ...(org ? ["--org-id", org] : [])];
+      if (!run("neon", link, { cwd: dir }).ok || !/^DATABASE_URL=/m.test(readEnvLocal(dir)))
+        fail("Couldn't create the Neon project. Fix the error above, then run this again.");
+      ok("Neon project created.");
+    }
+
+    step(4, total, "Creating the memory table and your secret key");
+    if (!runNode("scripts/setup-db.mjs", [], dir).ok) fail("Couldn't set up the database. Fix the error above, then run this again.");
+    if (!runNode("scripts/keygen.mjs", [], dir).ok) fail("Couldn't create the key.");
+
+    step(5, total, "Deploying your server");
+    deploy(dir);
+
+    step(6, total, "Connecting this computer");
+    const cfg = { ...fromEnvLocal(dir), dir };
+    await waitForServer(cfg);
+    writeConfig(cfg);
+    ok(`Logged in to ${bold(host(cfg.url))}`);
+    if (process.stdin.isTTY) {
+      console.log(`  The web UI at ${uiUrl(cfg)} lets you browse and fix your memories.`);
+      const pw = await askNewPassword();
+      if (pw) { await setUiPassword(cfg, pw); ok("Web UI password set."); }
+      else console.log(dim(`  Skipped. Set one later with: ownmind ui password`));
+    }
+
+    step(7, total, "Adding OwnMind to your AI tools");
+    const found = [
+      ["claude-code", "Claude Code", () => run("claude", ["--version"], { capture: true }).ok],
+      ["vscode", "VS Code", () => fs.existsSync(path.dirname(copilotFile())) || run("code", ["--version"], { capture: true }).ok],
+      ["cursor", "Cursor", () => fs.existsSync(path.join(os.homedir(), ".cursor"))],
+    ].filter(([, , has]) => has());
+    for (const [id, name] of found) {
+      const a = process.stdin.isTTY ? await ask(`  Add it to ${name}? [Y/n] `) : "n";
+      if (!/^n/i.test(a)) await commands.add([id]);
+    }
+    console.log(`  Everything else (claude.ai, ChatGPT, Windsurf...): ${bold("ownmind connect")}`);
+
+    console.log(`\n${green("✓")} ${bold("OwnMind is running.")}`);
+    console.log(`  Server   ${serverBase(cfg)}`);
+    console.log(`  Web UI   ${uiUrl(cfg)}`);
+    console.log(`  Folder   ${dir} ${dim("(keep it: your key is in .env.local)")}`);
+    console.log(`\n  Try ${bold('ownmind remember "I prefer short answers"')}, then ask any connected AI what it knows about you.`);
+  },
+
+  async update(args) {
+    const candidates = [args[0] && path.resolve(args[0]), savedConfig().dir, process.cwd()].filter(Boolean);
+    const dir = candidates.find(isServerDir);
+    if (!dir) fail(`Couldn't find your OwnMind folder. Run this inside it, or: ${bold("ownmind update <folder>")}`);
+
+    const latest = run("npm", ["view", "ownmind", "version"], { capture: true }).out.trim();
+    if (/^\d+\.\d+\.\d+/.test(latest) && newer(latest, VERSION))
+      fail(`OwnMind ${latest} is out and this CLI is ${VERSION}. Run ${bold("npm install -g ownmind@latest")}, then ${bold("ownmind update")} again.`);
+
+    const total = 4;
+    console.log(`${bold("Updating OwnMind")} in ${dir}`);
+    step(1, total, "Getting the new code");
+    if (path.resolve(dir) === PKG_ROOT) ok("This is the folder the CLI runs from: using its code as it is.");
+    else if (fs.existsSync(path.join(dir, ".git"))) {
+      if (!run("git", ["pull", "--ff-only"], { cwd: dir }).ok) fail("git pull failed. Fix the error above, then run this again.");
+    } else {
+      const was = (() => { try { return JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).version; } catch { return "?"; } })();
+      copyServer(dir);
+      ok(`Server code ${was} → ${VERSION}`);
+    }
+    npmInstall(dir);
+
+    step(2, total, "Upgrading the database");
+    if (!runNode("scripts/setup-db.mjs", [], dir).ok) fail("Couldn't upgrade the database. Fix the error above, then run this again.");
+
+    step(3, total, "Deploying");
+    deploy(dir);
+
+    step(4, total, "Checking it");
+    const saved = savedConfig();
+    if (!saved.url || !saved.key) return ok(`Deployed. Log this computer in with ${bold("ownmind login --from-env-local")}`);
+    await waitForServer(saved);
+    if (!saved.dir) writeConfig({ ...saved, dir });
+    ok(`OwnMind is up to date and answering at ${bold(host(saved.url))}`);
+  },
+
   async login(args, flags) {
     let url, key;
     if (flags["from-claude-code"]) ({ url, key } = fromClaudeCode());
@@ -393,25 +632,7 @@ const commands = {
         fail("The two passwords don't match. Nothing changed.");
     }
     if (pw.length < 12) fail("Use at least 12 characters. Nothing changed.");
-
-    let res;
-    try {
-      res = await fetch(new URL("app/api/password", serverBase(cfg)), {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}` },
-        body: JSON.stringify({ password: pw }),
-        signal: AbortSignal.timeout(45_000),
-      });
-    } catch (e) {
-      fail(`Couldn't reach ${host(cfg.url)} (${e.cause?.code ?? e.name}). If the server was asleep, try again in a few seconds.`);
-    }
-    const isJson = (res.headers.get("content-type") ?? "").includes("application/json");
-    const body = isJson ? await res.json().catch(() => ({})) : {};
-    if (!isJson && (res.status === 401 || res.status === 404))   // an older server: no such endpoint
-      fail(`Your server doesn't support this yet. In your OwnMind folder run: git pull, npm run setup-db, npm run deploy`);
-    if (!isJson) fail(`Server error (HTTP ${res.status}). If the server was asleep, try again in a few seconds.`);
-    if (res.status === 401) fail(`The server rejected your key. Run ${bold("ownmind login")} with the current key.`);
-    if (!res.ok) fail(body.error ?? `Server error (HTTP ${res.status}).`);
+    await setUiPassword(cfg, pw);
     ok("Web UI password changed. Anyone signed in has to sign in again.");
     console.log(dim("  From now on this password is used instead of UI_PASSWORD in .env.local."));
   },
@@ -420,6 +641,8 @@ const commands = {
 const HELP = `${bold("ownmind")} ${dim(`v${VERSION}`)}  one long-term memory for all your AI tools
 
 ${bold("Set up")}
+  ownmind init [folder]              create your own server on Neon, start to finish  ${dim("[--region]")}
+  ownmind update [folder]            bring your server up to this version
   ownmind login                      save your server URL and key (asks for them)
   ownmind login --from-claude-code   reuse the OwnMind setup already in Claude Code
   ownmind login --from-env-local     use your own deployment's key (run in your OwnMind folder)
@@ -455,7 +678,7 @@ async function main() {
       url: { type: "string" }, "key-stdin": { type: "boolean" }, "from-claude-code": { type: "boolean" }, "from-env-local": { type: "boolean" },
       copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" }, "password-stdin": { type: "boolean" },
       title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" },
-      importance: { type: "string" }, limit: { type: "string" },
+      importance: { type: "string" }, limit: { type: "string" }, region: { type: "string" }, "org-id": { type: "string" },
     },
   });
   if (flags.version) return console.log(VERSION);

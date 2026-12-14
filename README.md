@@ -40,15 +40,38 @@ Everything runs within [Neon's Free plan](https://neon.com/pricing) (no credit c
 
 Check [neon.com/pricing](https://neon.com/pricing) for current numbers. Search uses Postgres full-text search plus fuzzy (trigram) matching, so it needs no paid embedding API. See [Search](#search) for the trade-off.
 
-## Setup (about 15 minutes)
+## Setup (about 5 minutes)
 
 ### Requirements
 
 - **Node.js 22.20+**
 - A free **[Neon account](https://console.neon.tech/signup)**
-- The **Neon CLI**: `npm install -g neon@latest`, then `neon login`
+- The **Neon CLI**: `npm install -g neon@latest`
 
-### 1. Get the code
+### Quick setup
+
+```bash
+npm install -g ownmind     # or: pnpm add -g ownmind, or: bun add -g ownmind
+ownmind init
+```
+
+`ownmind init` does every step below for you:
+
+1. Signs you in to Neon if you aren't yet
+2. Puts the server code in a new `ownmind` folder (or `ownmind init <folder>`)
+3. Creates your Neon project in the region you pick, and the memory table
+4. Creates your secret key
+5. Deploys the server
+6. Logs this computer in, and asks for a [web UI](#web-ui) password
+7. Offers to add OwnMind to Claude Code, VS Code and Cursor if it finds them
+
+If anything fails, fix it and run `ownmind init` again: it picks up where it stopped. **Keep the folder:** your key is in its `.env.local`.
+
+Then connect claude.ai and any other tools (`ownmind connect` shows how, and [step 6](#6-connect-your-ai-tools) has the details), and do [step 7](#7-make-sure-your-ai-actually-uses-it).
+
+### Or set it up by hand
+
+#### 1. Get the code
 
 ```bash
 git clone https://github.com/aNasiusA/ownmind.git
@@ -56,7 +79,7 @@ cd ownmind
 npm install
 ```
 
-### 2. Create your Neon project
+#### 2. Create your Neon project
 
 Neon Functions run in a few regions only: `aws-us-east-1`, `aws-us-east-2`, `aws-eu-central-1` or `aws-ap-southeast-1`. Pick the one closest to you:
 
@@ -66,13 +89,13 @@ neon link --project-name ownmind --region-id aws-eu-central-1 -y
 
 This creates the project and writes its connection details to `.env.local` (git-ignored). If you belong to several Neon organizations, `-y` prints their ids instead: re-run with `--org-id <id>`.
 
-### 3. Create the memory table
+#### 3. Create the memory table
 
 ```bash
 npm run setup-db
 ```
 
-### 4. Create your secret key
+#### 4. Create your secret key
 
 ```bash
 npm run keygen
@@ -86,7 +109,7 @@ Want the [web UI](#web-ui)? Add a password of 12 or more characters to `.env.loc
 UI_PASSWORD=pick-a-long-password-here
 ```
 
-### 5. Deploy
+#### 5. Deploy
 
 ```bash
 npm run deploy
@@ -94,12 +117,12 @@ npm run deploy
 
 The server is live about 20 seconds after the command finishes.
 
-### 6. Connect your AI tools
+#### 6. Connect your AI tools
 
-The `ownmind` command does this for you. Install it from your clone and log in once:
+The `ownmind` command does this for you. Install it and log in once:
 
 ```bash
-npm link
+npm install -g ownmind
 npm run connect-info   # prints your server URL; copy the one ending in ?key=...
 ownmind login           # paste that URL
 ```
@@ -136,7 +159,7 @@ To do it by hand instead, `npm run connect-info` prints ready-to-paste settings 
 
 **Anything else:** any client that supports remote MCP over HTTP works. If it can only take a URL, use the `?key=` form.
 
-### 7. Make sure your AI actually uses it
+#### 7. Make sure your AI actually uses it
 
 The server's tool descriptions already tell AIs to load your profile at the start of each chat. Two tools need an extra nudge because they load their own built-in memory first:
 
@@ -172,6 +195,8 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 
 | Command | What it does |
 |---|---|
+| `ownmind init [folder]` | Creates your own server on Neon from start to finish (see [Quick setup](#quick-setup)). Safe to run again. `--region` skips the region question. |
+| `ownmind update [folder]` | Brings your server up to the version of the CLI: new code, database upgrades, deploy. Finds the folder `init` made on its own. |
 | `ownmind login` | Saves your server URL and key (the key is typed hidden). `--from-env-local` reads them from your own deployment (run it in your OwnMind folder); `--from-claude-code` reuses the setup already in Claude Code. |
 | `ownmind status` | Checks the server and counts your memories. |
 | `ownmind connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
@@ -338,17 +363,17 @@ Tools you haven't reconnected get `401 Unauthorized` until you do. The Obsidian 
 ## Updating
 
 ```bash
-git pull
-npm install
-npm run setup-db   # applies any schema upgrades; safe to re-run
-npm run deploy
+npm install -g ownmind@latest
+ownmind update
 ```
+
+`ownmind update` puts the new server code in your folder, upgrades the database (safe to re-run) and deploys. Your `.env.local` and memories are kept, but don't edit the files in `src`, `db` or `scripts`: they're replaced. If your folder is a git clone, it runs `git pull` instead.
 
 ### Coming from Mnemon
 
 OwnMind was called Mnemon until version 2.0. Your server, database and memories don't change, and every connected AI tool keeps working, because the URL and key stay the same.
 
-- **The command is now `ownmind`.** Run `npm link` again in your folder. Your saved login moves from `~/.config/mnemon` to `~/.config/ownmind` the first time you run it, and `MNEMON_URL` and `MNEMON_KEY` still work.
+- **The command is now `ownmind`.** Run `npm install -g ownmind` (or `npm link` again in your clone). Your saved login moves from `~/.config/mnemon` to `~/.config/ownmind` the first time you run it, and `MNEMON_URL` and `MNEMON_KEY` still work.
 - **Tool setups:** `ownmind add <tool>` replaces the old `mnemon` entry with an `ownmind` one. The old entries keep working if you leave them.
 - **Obsidian and Notion sync:** nothing to do. Notes with the old marker line are still read, and the Notion `Mnemon ID` column is renamed to `OwnMind ID` on the next sync. On macOS, run `./install-macos.sh` again to swap the scheduled job to the new name.
 - **Web UI:** you'll be asked to sign in once more.
