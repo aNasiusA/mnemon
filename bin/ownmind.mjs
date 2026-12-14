@@ -462,7 +462,12 @@ const commands = {
     const dir = candidates.find(isServerDir);
     if (!dir) fail(`Couldn't find your OwnMind folder. Run this inside it, or: ${bold("ownmind update <folder>")}`);
 
-    const latest = run("npm", ["view", "ownmind", "version"], { capture: true }).out.trim();
+    // Only trust the npm package if it is this project (its repository is ours), never someone else's "ownmind".
+    let latest = "";
+    try {
+      const info = JSON.parse(run("npm", ["view", "ownmind", "version", "repository.url", "--json"], { capture: true }).out);
+      if (/github\.com[/:]aNasiusA\/ownmind(\.git)?$/i.test(info["repository.url"] ?? "")) latest = String(info.version ?? "");
+    } catch {}
     if (/^\d+\.\d+\.\d+/.test(latest) && newer(latest, VERSION))
       fail(`OwnMind ${latest} is out and this CLI is ${VERSION}. Run ${bold("npm install -g ownmind@latest")}, then ${bold("ownmind update")} again.`);
 
