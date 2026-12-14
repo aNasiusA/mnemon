@@ -39,7 +39,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 :focus-visible{outline:2px solid var(--stated);outline-offset:2px}
 .shell{display:flex;flex-wrap:wrap;min-height:100vh}
-.side{flex:1 1 248px;background:var(--side);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:22px}
+.side{flex:1 1 248px;background:var(--side);border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:22px;position:sticky;top:0;height:100vh;overflow-y:auto;align-self:flex-start}
 .brand{display:flex;align-items:center;gap:10px;padding:0 8px}
 .mark{width:28px;height:28px;border-radius:7px;background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center}
 .brand small{display:block;font-size:12px;color:var(--muted)}
@@ -157,7 +157,7 @@ textarea:focus{border-color:var(--line2);background:#fff}
 .login .check input{width:16px;height:16px;margin:0;accent-color:var(--ink)}
 .login .btn{justify-content:center}
 .login p.note{margin:0;text-align:center;font-size:13px;color:var(--muted)}
-@media (max-width:640px){.side{padding:12px 10px;gap:10px;border-right:0;border-bottom:1px solid var(--line)}.cats{display:none}.top{flex-direction:row;flex-wrap:wrap}.top a .n,.top a .badge{margin-left:4px}.foot{margin-top:0}main{padding:28px 18px 48px}h1{font-size:26px}.props{grid-template-columns:1fr}.rows .t{flex-basis:auto}.rows .m{display:none}}
+@media (max-width:640px){.side{position:static;height:auto;overflow:visible;align-self:stretch;padding:12px 10px;gap:10px;border-right:0;border-bottom:1px solid var(--line)}.cats{display:none}.top{flex-direction:row;flex-wrap:wrap}.top a .n,.top a .badge{margin-left:4px}.foot{margin-top:0}main{padding:28px 18px 48px}h1{font-size:26px}.props{grid-template-columns:1fr}.rows .t{flex-basis:auto}.rows .m{display:none}}
 `;
 
 const SCRIPT = `
