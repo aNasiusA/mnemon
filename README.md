@@ -200,6 +200,7 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 |---|---|
 | `ownmind init [folder]` | Creates your own server on Neon from start to finish (see [Quick setup](#quick-setup)). Safe to run again. `--region` skips the region question. |
 | `ownmind update [folder]` | Brings your server up to the version of the CLI: new code, database upgrades, deploy. Finds the folder `init` made on its own. |
+| `ownmind sync obsidian [vault]` | Sets up the two-way [Obsidian sync](#obsidian-sync-optional) from start to finish. |
 | `ownmind login` | Saves your server URL and key (the key is typed hidden). `--from-env-local` reads them from your own deployment (run it in your OwnMind folder); `--from-claude-code` reuses the setup already in Claude Code. |
 | `ownmind status` | Checks the server and counts your memories. |
 | `ownmind connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
@@ -248,35 +249,32 @@ It works the other way too: when an AI saves something, a note appears, and when
 
 ### Set it up
 
-1. **Create a limited database login** for the sync. It can read, add and edit memories, but can't delete anything or touch other tables:
+```bash
+ownmind sync obsidian
+```
 
-   ```bash
-   neon roles create --name memory_sync
-   npm run setup-db -- --sync-role
-   neon connection-string --role-name memory_sync --database-name neondb
-   ```
+It finds your Obsidian vault (or pass one: `ownmind sync obsidian --vault /path/to/MyVault`), creates the limited `memory_sync` database login (it can read, add and edit memories, but can't delete anything), installs the sync in `obsidian-sync/` inside your OwnMind folder, runs it once, and schedules it every 5 minutes. Notes go in an `OwnMind` folder in the vault. Safe to run again. `--no-schedule` skips the schedule.
 
-2. **Configure the sync:**
+- **macOS:** a LaunchAgent runs it every 5 minutes and at login. Pause it with `launchctl bootout gui/$(id -u)/local.ownmind.sync`.
+- **Linux:** the command prints a cron line to add.
+- **Windows:** the command prints what to run in a Task Scheduler task.
 
-   ```bash
-   cd obsidian-sync
-   npm install
-   cp .env.example .env
-   ```
+`ownmind update` keeps the sync script up to date.
 
-   In `.env`, set `DATABASE_URL` to the connection string from step 1 (change `sslmode=require` to `sslmode=verify-full`), and `VAULT_DIR` to a folder inside your vault, for example `/Users/you/Obsidian/MyVault/OwnMind`.
+<details><summary>Or set it up by hand</summary>
 
-3. **Preview, then run it once:**
+From a clone of this repository:
 
-   ```bash
-   npm run preview   # shows what it would write, changes nothing
-   npm run sync
-   ```
+```bash
+neon roles create --name memory_sync
+npm run setup-db -- --sync-role
+neon connection-string --role-name memory_sync --database-name neondb
+cd obsidian-sync && npm install && cp .env.example .env
+```
 
-4. **Run it automatically:**
-   - **macOS:** `./install-macos.sh` installs a LaunchAgent that runs every 5 minutes and at login.
-   - **Linux:** add a cron entry: `*/5 * * * * cd /path/to/ownmind/obsidian-sync && node sync.mjs >> sync.log 2>&1`
-   - **Windows:** create a Task Scheduler task that runs `node sync.mjs` in this folder every 5 minutes.
+Set `DATABASE_URL` in `.env` (change `sslmode=require` to `sslmode=verify-full`) and `VAULT_DIR` to a folder inside your vault, then `npm run preview`, `npm run sync`, and `./install-macos.sh` (or a cron or Task Scheduler entry).
+
+</details>
 
 ### Good to know
 
