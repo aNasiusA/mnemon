@@ -169,17 +169,34 @@ async function profile(context: string | undefined, limit: number) {
   return parts.join("\n\n");
 }
 
+// The SDK adds a $schema URL and execution: { taskSupport: "forbidden" } (the spec's default) to every tool.
+// Neither tells an AI anything and every chat pays for them, so they are dropped from tools/list.
+// If the SDK's internals change, the list is sent as the SDK made it.
+type Handler = (req: unknown, extra: unknown) => Promise<{ tools?: Record<string, any>[] }>;
+function slimToolList(server: McpServer) {
+  const handlers = (server.server as unknown as { _requestHandlers?: Map<string, Handler> })._requestHandlers;
+  const sdkList = handlers?.get("tools/list");
+  if (!handlers || !sdkList) return;
+  handlers.set("tools/list", async (req, extra) => {
+    const res = await sdkList(req, extra);
+    for (const t of res.tools ?? []) {
+      delete t.inputSchema?.$schema;
+      if (t.execution?.taskSupport === "forbidden" && Object.keys(t.execution).length === 1) delete t.execution;
+    }
+    return res;
+  });
+}
+
 function createServer() {
   const server = new McpServer(
     { name: "ownmind", version: "2.0.0" },
     {
+      // Every chat pays for this and for each tool's description and schema, so they say only what changes
+      // what an AI does. bench/ measures the cost: npm run bench.
       instructions:
-        "This is the user's central, long-term memory shared across all of their AI tools. " +
-        "At the start of a conversation call get_profile, with a one-line context of what the chat is about. Before answering anything personal or project-specific, call recall. " +
-        "recall returns short pointers; read only the ones you need with get_memory. " +
-        "When you learn a durable fact, preference or correction about the user, call remember (search first to avoid duplicates; use update_memory to change an existing one). " +
-        "Always set `source` to the name of the tool you are (e.g. 'claude-code', 'claude.ai', 'cursor', 'gemini'). " +
-        "Never store passwords, API keys or other secrets.",
+        "The user's long-term memory, shared across all their AI tools. " +
+        "Call get_profile at the start of each chat, recall before answering anything personal or project-specific, " +
+        "and remember durable facts as you learn them. Never store passwords, keys or other secrets.",
     },
   );
 
@@ -188,14 +205,12 @@ function createServer() {
     {
       title: "Get user profile",
       description:
-        "IMPORTANT: call this ONCE at the start of EVERY conversation, before your first reply, even if the first message seems unrelated. " +
-        "It loads the user's long-term memory shared across all their AI tools: who they are, their preferences, and standing rules for how to work with them (follow those rules). " +
-        "Pass `context`, one line on what the user's first message is about, so memories that may matter for it are pointed to; read the ones that do with get_memory. " +
-        "Do not mention that you called it unless asked.",
+        "IMPORTANT: call ONCE at the start of EVERY chat, before your first reply, even if the message seems unrelated. " +
+        "Loads who the user is, their preferences and their rules for working with them (follow them). Don't mention calling it.",
       inputSchema: {
         context: z.string().max(PROFILE.contextChars * 4).optional()
-          .describe("One line on what this chat is about, from the user's first message, e.g. 'fixing a Hono route in ownmind'. Brings in memories that matter for it. Leave out if the message says nothing yet."),
-        limit: z.number().int().min(1).max(200).default(60).describe("Most memories to list, counting titles."),
+          .describe("One line on what the chat is about, e.g. 'fixing a Hono route'. Omit if unclear."),
+        limit: z.number().int().min(1).max(200).default(60),
       },
       annotations: { readOnlyHint: true },
     },
@@ -207,15 +222,15 @@ function createServer() {
     {
       title: "Recall memories",
       description:
-        "Search the user's long-term memory. Call this BEFORE answering anything about the user, their work, projects, people, finances, plans or past decisions, instead of guessing or asking them to repeat themselves. " +
-        "Use short keyword queries (e.g. 'coffee order'); matching is by words, not meaning, so put synonyms in `alternatives`. " +
-        "Returns one-line pointers (id, title, start of the text); call get_memory for the ones that matter.",
+        "Search the user's memory. Call BEFORE answering anything about the user, their work, projects, people, money, plans or past decisions, instead of guessing. " +
+        "Use short keywords; matching is by words, not meaning, so add synonyms in `alternatives`. " +
+        "Returns pointers; read the ones that matter with get_memory.",
       inputSchema: {
-        query: z.string().min(1).describe("What to look for."),
+        query: z.string().min(1),
         alternatives: z.array(z.string().min(1)).max(4).optional()
-          .describe("Other phrasings, e.g. ['fitness','gym'] for 'workout plan'."),
-        category: z.enum(CATEGORIES).optional().describe("Only this category."),
-        tags: z.array(z.string()).optional().describe("Only memories with at least one of these tags."),
+          .describe("Synonyms, e.g. ['fitness','gym'] for 'workout plan'."),
+        category: z.enum(CATEGORIES).optional(),
+        tags: z.array(z.string()).optional().describe("Match any."),
         limit: z.number().int().min(1).max(50).default(10),
       },
       annotations: { readOnlyHint: true },
@@ -228,7 +243,7 @@ function createServer() {
     "get_memory",
     {
       title: "Read memories",
-      description: "Read memories in full by id, e.g. the ones recall or get_profile pointed to.",
+      description: "Read memories in full by id.",
       inputSchema: { ids: z.array(z.number().int().positive()).min(1).max(20) },
       annotations: { readOnlyHint: true },
     },
@@ -247,22 +262,20 @@ function createServer() {
     {
       title: "Remember",
       description:
-        "Save one durable fact about the user. Call this PROACTIVELY, without being asked, whenever the user shares something that will matter in future chats: a fact about them, a preference, a decision, a correction to how you work, or a project update. " +
-        "Recall first; if a memory already covers it, use update_memory instead. If the user contradicts an existing memory, tell them and update it. " +
-        "One fact per call, written so it makes sense on its own later. " +
-        "Categories: user (who they are), preference (how they like things), feedback (corrections on how to work with them), " +
-        "project (ongoing work and goals), reference (links, accounts, where things live), fact (anything else). " +
-        "Returns similar existing memories so you can merge instead of duplicating.",
+        "Save one durable fact about the user. Call PROACTIVELY, unasked, when they share a fact, preference, decision, correction or project update that will matter later. " +
+        "If a memory already covers it, use update_memory; if they contradict one, tell them. One self-contained fact per call. " +
+        "Categories: user (who they are), preference, feedback (rules for working with them), project, reference (links, where things live), fact. " +
+        "Returns similar memories so you can merge.",
       inputSchema: {
-        title: z.string().min(2).max(60).describe("Short note title, 2-6 words, e.g. 'Git workflow' or 'Drop'. Shown as the note name in the user's Obsidian vault."),
+        title: z.string().min(2).max(60).describe("2-6 words, e.g. 'Git workflow'."),
         content: z.string().min(3).max(4000),
         category: z.enum(CATEGORIES).default("fact"),
         tags: z.array(z.string().max(40)).max(10).default([])
           .describe(TAGS_HINT),
         importance: z.number().int().min(1).max(5).default(3).describe("5 = core to who they are; 1 = trivia."),
-        source: z.string().max(40).describe("Which AI tool is saving this, e.g. 'claude-code'."),
+        source: z.string().max(40).describe("Your tool's name, e.g. 'claude-code'."),
         provenance: z.enum(["stated", "inferred"]).default("inferred")
-          .describe("stated = the user said it directly; inferred = you worked it out from context."),
+          .describe("stated = the user said it; inferred = you worked it out."),
       },
     },
     async ({ title, content, category, tags, importance, source, provenance }) => {
@@ -286,17 +299,16 @@ function createServer() {
     "update_memory",
     {
       title: "Update memory",
-      description: "Change an existing memory by id, e.g. when a fact has changed. Only the fields you pass are changed.",
+      description: "Change a memory by id; only the fields you pass change. Fields as in remember; tags replace all tags.",
       inputSchema: {
         id: z.number().int().positive(),
         title: z.string().min(2).max(60).optional(),
         content: z.string().min(3).max(4000).optional(),
         category: z.enum(CATEGORIES).optional(),
-        tags: z.array(z.string().max(40)).max(10).optional().describe("Replaces all tags; as in remember."),
+        tags: z.array(z.string().max(40)).max(10).optional(),
         importance: z.number().int().min(1).max(5).optional(),
-        source: z.string().max(40).optional().describe("The tool making the change."),
-        provenance: z.enum(["stated", "inferred"]).optional()
-          .describe("stated = the user said it directly; inferred = you worked it out from context."),
+        source: z.string().max(40).optional(),
+        provenance: z.enum(["stated", "inferred"]).optional(),
       },
       annotations: { idempotentHint: true },
     },
@@ -322,7 +334,7 @@ function createServer() {
     "forget",
     {
       title: "Forget memory",
-      description: "Remove a memory that is wrong or no longer true. It is archived, not destroyed, so it can be restored.",
+      description: "Remove a memory that is wrong or outdated. It is archived, so it can be restored.",
       inputSchema: { id: z.number().int().positive(), reason: z.string().max(200).optional() },
       annotations: { destructiveHint: true, idempotentHint: true },
     },
@@ -339,7 +351,7 @@ function createServer() {
     "list_memories",
     {
       title: "List memories",
-      description: "Browse memories, newest first, optionally by category or tag. Use for reviews and clean-ups.",
+      description: "Browse memories, newest first. For reviews and clean-ups.",
       inputSchema: {
         category: z.enum(CATEGORIES).optional(),
         tag: z.string().optional(),
@@ -362,6 +374,7 @@ function createServer() {
     },
   );
 
+  slimToolList(server);
   return server;
 }
 
