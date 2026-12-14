@@ -203,7 +203,7 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 | `ownmind login` | Saves your server URL and key (the key is typed hidden). `--from-env-local` reads them from your own deployment (run it in your OwnMind folder); `--from-claude-code` reuses the setup already in Claude Code. |
 | `ownmind status` | Checks the server and counts your memories. |
 | `ownmind connect [tool]` | Shows the setup for a tool with the key hidden. `--copy` puts the full setup on your clipboard; `--show-key` prints it. |
-| `ownmind add <tool>` | Installs OwnMind into `vscode`, `cursor` or `claude-code` directly. Other servers in their config are kept, and the old file is saved as `.bak`. |
+| `ownmind add <tool>` | Installs OwnMind into `vscode`, `cursor` or `claude-code` directly. Other servers in their config are kept, and the old file is saved as `.bak`. For `claude-code` it also installs the `/ownmind-consolidate` skill (see [Consolidation](#consolidation)). |
 | `ownmind recall <query>` | Searches your memory. `--also a,b` adds other phrasings. |
 | `ownmind get <id...>` | Reads memories in full, e.g. `ownmind get 42 57`. |
 | `ownmind remember <text>` | Saves a fact. Options: `--title`, `--category`, `--tags a,b`, `--importance 1-5`. |
@@ -350,7 +350,9 @@ Importance is the higher of the two, and `user` and `preference` memories always
 
 The conflict rules only see contradictions an AI declares while saving. To catch ones already in your memory, `ownmind consolidate` lists pairs of memories that share a topic (by text similarity, or a weaker similarity plus 3 shared tags). After the first run, it only lists pairs where a memory changed since the last check, and pairs already settled by the conflict rules never come back.
 
-Checking the pairs needs an AI, so give this to any AI tool that has OwnMind connected and can run commands, e.g. as a nightly scheduled task in Claude Code:
+Checking the pairs needs an AI. In Claude Code, `ownmind add claude-code` installs the `ownmind-consolidate` skill: type `/ownmind-consolidate`, or ask it to consolidate your memories. Run `ownmind add claude-code` again after updating the CLI to get the latest version of the skill. It costs nothing in chats that don't use it.
+
+For any other AI tool that has OwnMind connected and can run commands, give it these instructions, by hand or as a scheduled task:
 
 ```text
 Consolidate my OwnMind memories.
