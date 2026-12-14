@@ -1,0 +1,5 @@
+[
+  { "name": "project todos", "context": "fetching todos for my side project", "queries": ["project todo"], "expect": [] },
+  { "name": "commit message", "context": "write a commit message for my staged changes", "queries": ["commit"], "expect": [] },
+  { "name": "unrelated question", "context": "explain how a TCP handshake works", "queries": [], "expect": [] }
+]

@@ -12,3 +12,5 @@ notion-sync/.env
 notion-sync/state.json
 notion-sync/sync.log
 notion-sync/sync.lock
+bench/scenarios.local.json
+bench/results/
