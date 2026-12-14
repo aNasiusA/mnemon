@@ -44,11 +44,13 @@ async function search(query: string, opts: { category?: string; tags?: string[];
   if (opts.tags?.length) { params.push(opts.tags); filter += ` AND tags && $${params.length}`; }
 
   const { rows } = await pool.query<Row>(
-    `WITH q AS (SELECT websearch_to_tsquery('english', $1) AS ts)
+    // Tags are indexed unstemmed ('simple'), so they need an unstemmed query too: 'salary' stems to 'salari'
+    // and would never match the tag 'salary' otherwise.
+    `WITH q AS (SELECT websearch_to_tsquery('english', $1) AS ts, websearch_to_tsquery('simple', $1) AS raw)
      SELECT ${COLS},
-            ts_rank(search, q.ts) * 2 + similarity(content, $1) + importance * 0.05 AS score
+            greatest(ts_rank(search, q.ts), ts_rank(search, q.raw)) * 2 + similarity(content, $1) + importance * 0.05 AS score
        FROM memories, q
-      WHERE ${filter} AND (search @@ q.ts OR content % $1 OR content ILIKE '%' || $1 || '%' OR title ILIKE '%' || $1 || '%')
+      WHERE ${filter} AND (search @@ q.ts OR search @@ q.raw OR content % $1 OR content ILIKE '%' || $1 || '%' OR title ILIKE '%' || $1 || '%')
       ORDER BY score DESC
       LIMIT $2`,
     params,
