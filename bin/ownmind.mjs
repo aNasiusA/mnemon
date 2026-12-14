@@ -100,6 +100,26 @@ async function rpc(cfg, method, params) {
   return msg.result;
 }
 
+// Plain HTTP routes next to /mcp (e.g. /consolidate), with the same key.
+async function api(cfg, method, route, body) {
+  let res;
+  try {
+    res = await fetch(new URL(route, serverBase(cfg)), {
+      method,
+      headers: { authorization: `Bearer ${cfg.key}`, ...(body ? { "content-type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch (e) {
+    fail(`Couldn't reach ${host(cfg.url)} (${e.cause?.code ?? e.name}). If the server was asleep, try again in a few seconds.`);
+  }
+  if (res.status === 401) fail(`The server rejected your key. Run ${bold("ownmind login")} with the current key.`);
+  if (res.status === 404) fail(`This server has no ${route} yet. Update it with ${bold("ownmind update")}.`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) fail(data?.error ?? `Unexpected reply from server (HTTP ${res.status}).`);
+  return data;
+}
+
 async function tool(cfg, name, args = {}) {
   const result = await rpc(cfg, "tools/call", { name, arguments: args });
   const out = (result.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -618,6 +638,25 @@ const commands = {
     console.log(pretty(await tool(readConfig(), "get_memory", { ids })));
   },
 
+  // Lists pairs of memories that share a topic, for an AI to check for contradictions (see the README's Consolidation).
+  async consolidate(args, flags) {
+    const cfg = readConfig();
+    if (flags.done) {
+      const { checked_until } = await api(cfg, "POST", "consolidate/checked", { until: flags.done });
+      return ok(`Marked as checked up to ${checked_until}. Next time only pairs that changed after that are listed.`);
+    }
+    const data = await api(cfg, "GET", `consolidate${flags.all ? "?all=1" : ""}`);
+    if (flags.json) return console.log(JSON.stringify(data, null, 2));
+    const day = (d) => String(d).slice(0, 10);
+    const label = (m) => `#${m.id} ${m.title ?? ""} ${dim(`(${m.category}, ${m.provenance}, imp ${m.importance}, saved ${day(m.created_at)})`)}`;
+    const scope = data.since ? `changed since ${data.since}` : "all memories";
+    if (!data.pairs.length) return ok(`Nothing to check (${scope}).`);
+    console.log(`${bold(`${data.pairs.length} pairs to check`)} ${dim(`(${scope}${data.complete ? "" : "; more next time"})`)}\n`);
+    for (const p of data.pairs) console.log(`  ${p.similarity.toFixed(2)}  ${label(p.older)}\n        ${label(p.newer)}\n`);
+    console.log(dim(`Read both with ownmind get, and if one contradicts the other, have an AI call update_memory on the current one with replaces.`));
+    if (data.checked_until) console.log(dim(`When done: ownmind consolidate --done ${data.checked_until}`));
+  },
+
   async forget(args) {
     const id = Number(args[0]);
     if (!Number.isInteger(id) || id < 1) fail(`Which memory? e.g. ${bold("ownmind forget 42")}`);
@@ -675,6 +714,7 @@ ${bold("Use your memory")}
   ownmind profile [context]          what every AI loads at the start of a chat
                                      ${dim('e.g. ownmind profile "fixing a Hono route"')}
   ownmind forget <id>                archive a memory (it can be restored)
+  ownmind consolidate                memories that may contradict, for an AI to check  ${dim("[--json --all --done <time>]")}
 
 ${bold("Web UI")}
   ownmind ui                         open the web UI in your browser
@@ -691,6 +731,7 @@ async function main() {
       url: { type: "string" }, "key-stdin": { type: "boolean" }, "from-claude-code": { type: "boolean" }, "from-env-local": { type: "boolean" },
       copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" }, "password-stdin": { type: "boolean" },
       title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" }, also: { type: "string" },
+      done: { type: "string" }, json: { type: "boolean" }, all: { type: "boolean" },
       importance: { type: "string" }, limit: { type: "string" }, region: { type: "string" }, "org-id": { type: "string" },
     },
   });
