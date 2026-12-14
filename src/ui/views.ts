@@ -144,8 +144,15 @@ textarea:focus{border-color:var(--line2);background:#fff}
 .login .mark{width:44px;height:44px;border-radius:11px}
 .login h1{font-size:26px}
 .login form{background:#fff;border:1px solid #E9E9E7;border-radius:14px;padding:28px;display:flex;flex-direction:column;gap:18px}
-.login label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500}
-.login input[type=password]{border:1px solid #D8D7D3;border-radius:8px;padding:11px 12px;font-size:15px;min-height:44px}
+.login .f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500}
+.pw{position:relative;display:flex}
+.login .pw input{flex:1;min-width:0;border:1px solid #D8D7D3;border-radius:8px;padding:11px 48px 11px 12px;font-size:15px;min-height:44px}
+.eye{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:44px;height:40px;border:0;border-radius:6px;background:none;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center}
+.eye[hidden]{display:none}
+.eye:hover{color:var(--ink);background:var(--side)}
+.eye .off,.eye[aria-pressed=true] .on{display:none}
+.eye[aria-pressed=true] .off{display:flex}
+.eye .on{display:flex}
 .login .check{display:flex;align-items:center;gap:8px;font-size:13px}
 .login .check input{width:16px;height:16px;margin:0;accent-color:var(--ink)}
 .login .btn{justify-content:center}
@@ -158,6 +165,17 @@ document.querySelectorAll("select[data-auto]").forEach((s) => s.addEventListener
 document.addEventListener("keydown", (e) => {
   const q = document.getElementById("q");
   if (e.key === "/" && q && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); q.focus(); }
+});
+document.querySelectorAll("[data-eye]").forEach((b) => {
+  const input = document.getElementById(b.dataset.eye);
+  b.hidden = false;
+  b.addEventListener("click", () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    b.setAttribute("aria-pressed", String(show));
+    b.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    input.focus();
+  });
 });
 document.querySelectorAll("form[data-confirm]").forEach((f) => f.addEventListener("submit", (e) => { if (!confirm(f.dataset.confirm)) e.preventDefault(); }));
 `;
@@ -220,7 +238,9 @@ export function loginView(nonce: string, opts: { error?: string; off?: boolean; 
     : html`<form method="post" action="/app/login">
     ${opts.error ? html`<div class="error" role="alert">${opts.error}</div>` : ""}
     <input type="hidden" name="next" value="${opts.next ?? ""}">
-    <label class="f">Password<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+    <div class="f"><label for="pw">Password</label>
+      <div class="pw"><input id="pw" type="password" name="password" autocomplete="current-password" required autofocus>
+        <button class="eye" type="button" data-eye="pw" aria-label="Show password" aria-pressed="false" hidden><span class="on">${ico("eye", 18)}</span><span class="off">${ico("eyeOff", 18)}</span></button></div></div>
     <label class="check"><input type="checkbox" name="remember" value="1">Keep me signed in on this device</label>
     <button class="btn dark" type="submit">${ico("lock")}Sign in</button>
   </form>`}
