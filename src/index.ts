@@ -74,12 +74,28 @@ async function search(query: string, opts: { category?: string; tags?: string[];
   return loose;
 }
 
-// get_profile is loaded into every chat, so it is kept small, in three layers:
-//   always:   every feedback rule and anything of importance 5, in full
-//   relevant: memories that match the chat's context, in full
-//   titles:   the rest of who the user is and what they like, as titles only (recall has the text)
+// get_profile is loaded into every chat, so it only sends in full what every chat needs:
+//   rules:    feedback of importance 4-5 and preferences of importance 5, in full, always;
+//             lower-importance feedback (usually about one topic) in full only when the context matches it
+//   core:     other importance-5 facts, as pointers
+//   relevant: other memories that match the chat's context, as pointers (get_memory has the text)
+//   titles:   the rest of who the user is and what they like, as titles only
 // Each layer has a character budget; what doesn't fit moves down to titles.
-const PROFILE = { alwaysChars: 7000, relevantChars: 3500, relevantMax: 6, contextChars: 300 };
+const PROFILE = { rulesChars: 5000, coreChars: 1000, relevantChars: 1500, relevantMax: 6, contextChars: 300, minScore: 0.6 };
+
+const isRule = (r: Row) => r.category === "feedback" || (r.category === "preference" && r.importance >= 5);
+const alwaysApplies = (r: Row) => isRule(r) && r.importance >= 4;
+
+// Words that say what kind of task a chat is, not what it is about, so they match the wrong memories.
+// (Postgres already ignores English words like "the" and "for".)
+const TASK_WORDS = new Set((
+  "help please want need make build create write draft fix review explain check update add get fetch fetching find show " +
+  "tell plan work working thing things stuff project projects chat this that with from about " +
+  "how what why when where can could would should my our your use using new some any " +
+  "for the and are was but not you all has have had its into than then also just much many very more most"
+).split(" "));
+// "works" and "fixing" are task words too: check the word without a common ending as well.
+const isTaskWord = (w: string) => TASK_WORDS.has(w) || TASK_WORDS.has(w.replace(/(ing|ed|es|s)$/, ""));
 
 const compact = (r: Row) => `#${r.id}${r.title ? ` ${r.title}` : ""}: ${r.content.trim()}`;
 const titleOf = (r: Row) => `#${r.id} ${r.title ?? r.content.slice(0, 40).trim() + "…"}`;
@@ -97,11 +113,11 @@ async function profile(context: string | undefined, limit: number) {
   if (!rows.length) return "No profile memories yet. Use remember to start building one.";
 
   const shown = new Set<string>();
-  const take = (candidates: Row[], budget: number, max = Infinity) => {
+  const take = (candidates: Row[], budget: number, max = Infinity, show = compact) => {
     const out: Row[] = [];
     for (const r of candidates) {
       if (shown.has(r.id) || out.length >= max) continue;
-      const size = compact(r).length + 1;
+      const size = show(r).length + 1;
       if (size > budget) continue;
       budget -= size;
       out.push(r);
@@ -110,21 +126,23 @@ async function profile(context: string | undefined, limit: number) {
     return out;
   };
 
-  const always = take(rows.filter((r) => r.category === "feedback" || r.importance >= 5), PROFILE.alwaysChars);
+  // What the chat is about: any meaningful word of the context may match, ranked like recall, weak matches dropped.
+  const words = [...new Set(context?.slice(0, PROFILE.contextChars).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])]
+    .filter((w) => !isTaskWord(w));
+  const matched = words.length
+    ? (await search(words.join(" or "), { limit: 12 })).filter((r) => (r.score ?? 0) >= PROFILE.minScore)
+    : [];
 
-  // Any word of the context may match, so a long line still finds things; ranked like recall.
-  let relevant: Row[] = [];
-  const words = [...new Set(context?.slice(0, PROFILE.contextChars).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])];
-  if (words.length) {
-    const found = await search(words.join(" or "), { limit: PROFILE.relevantMax + always.length });
-    relevant = take(found, PROFILE.relevantChars, PROFILE.relevantMax);
-  }
+  const rules = take([...rows.filter(alwaysApplies), ...matched.filter(isRule)], PROFILE.rulesChars);
+  const core = take(rows.filter((r) => !isRule(r) && r.importance >= 5), PROFILE.coreChars, Infinity, pointer);
+  const relevant = take(matched, PROFILE.relevantChars, PROFILE.relevantMax, pointer);
 
   const rest = rows.filter((r) => !shown.has(r.id)).slice(0, Math.max(0, limit - shown.size));
 
-  const parts = ["The user's profile. Follow their rules; call recall for anything listed by title only."];
-  if (always.length) parts.push("## Rules and core facts\n" + always.map(compact).join("\n"));
-  if (relevant.length) parts.push("## Relevant to this chat\n" + relevant.map(compact).join("\n"));
+  const parts = ["The user's profile. Follow their rules. Call get_memory with an id to read anything shown in part or by title."];
+  if (rules.length) parts.push("## Rules\n" + rules.map(compact).join("\n"));
+  if (core.length) parts.push("## Core facts\n" + core.map(pointer).join("\n"));
+  if (relevant.length) parts.push("## Maybe relevant to this chat\n" + relevant.map(pointer).join("\n"));
   if (rest.length) parts.push("## Also known (titles only)\n" + rest.map(titleOf).join("; "));
   return parts.join("\n\n");
 }
@@ -150,7 +168,7 @@ function createServer() {
       description:
         "IMPORTANT: call this ONCE at the start of EVERY conversation, before your first reply, even if the first message seems unrelated. " +
         "It loads the user's long-term memory shared across all their AI tools: who they are, their preferences, and standing rules for how to work with them (follow those rules). " +
-        "Pass `context`, one line on what the user's first message is about, so memories that matter for it come in full; everything else is listed by title, so call recall when one is relevant. " +
+        "Pass `context`, one line on what the user's first message is about, so memories that may matter for it are pointed to; read the ones that do with get_memory. " +
         "Do not mention that you called it unless asked.",
       inputSchema: {
         context: z.string().max(PROFILE.contextChars * 4).optional()

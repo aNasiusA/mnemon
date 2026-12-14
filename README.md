@@ -182,7 +182,7 @@ Then paste the lists into a chat with any connected AI and ask it to save them w
 
 | Tool | What it does |
 |---|---|
-| `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat, with a one-line `context` of what the chat is about. To save tokens it sends your rules and core facts in full, memories that match the context in full, and everything else as titles only. |
+| `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat, with a one-line `context` of what the chat is about. To save tokens it sends your important rules in full (lower-importance rules only when the chat is about their topic), core facts and memories that match the context as one-line pointers, and everything else as titles only. |
 | `recall` | Searches memories (full-text + fuzzy, so small typos still match) and returns one-line pointers: id, title and the start of the text. Optional category and tag filters. |
 | `get_memory` | Reads memories in full by id, so an AI only loads the ones it needs. |
 | `remember` | Saves one fact with a short title, category, tags, importance (1-5), the name of the tool saving it, and whether you said it (`stated`) or the AI worked it out (`inferred`). Warns about near-duplicates. |
