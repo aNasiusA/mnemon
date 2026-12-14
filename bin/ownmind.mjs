@@ -690,7 +690,7 @@ async function main() {
       help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" },
       url: { type: "string" }, "key-stdin": { type: "boolean" }, "from-claude-code": { type: "boolean" }, "from-env-local": { type: "boolean" },
       copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" }, "password-stdin": { type: "boolean" },
-      title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" },
+      title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" }, also: { type: "string" },
       importance: { type: "string" }, limit: { type: "string" }, region: { type: "string" }, "org-id": { type: "string" },
     },
   });
