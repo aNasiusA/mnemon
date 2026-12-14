@@ -492,4 +492,56 @@ app.post("/mcp", async (c) => {
   return transport.handleRequest(c.req.raw);
 });
 
+// ---- Consolidation (ownmind consolidate). OwnMind can't judge whether two memories disagree, so it lists pairs that
+// share a topic for an AI to check, then the AI settles real conflicts with update_memory's `replaces` and the
+// conflict rules decide as usual. Only pairs where a memory changed since the last check are listed, and pairs
+// that already went through the conflict rules never come back. Plain HTTP, not an MCP tool, so chats don't pay for it.
+const CANDIDATES = { similarity: 0.28, withSharedTags: 0.2, sharedTags: 3, max: 100 };
+type Pair = { similarity: number; a: Row; b: Row };
+
+app.get("/consolidate", async (c) => {
+  if (!authorized(c.req.raw)) return c.json({ error: "Unauthorized" }, 401);
+  const { rows: [state] } = await pool.query<{ now: Date; since: string | null }>(
+    `SELECT now() AS now, (SELECT value FROM settings WHERE key = 'consolidated_at') AS since`);
+  const since = c.req.query("all") === "1" ? null : state.since;
+  const { rows } = await pool.query<Pair>(
+    `WITH m AS (SELECT ${COLS}, coalesce(title, '') || ' ' || content AS doc FROM memories WHERE ${IN_USE}),
+          p AS (SELECT a, b, similarity(a.doc, b.doc) AS s,
+                       (SELECT count(*) FROM unnest(a.tags) t WHERE t = ANY(b.tags)) AS shared
+                  FROM m a JOIN m b ON a.id < b.id
+                 WHERE $1::timestamptz IS NULL OR a.updated_at > $1 OR b.updated_at > $1)
+     SELECT round(s::numeric, 2)::float AS similarity, to_jsonb(a) - 'doc' AS a, to_jsonb(b) - 'doc' AS b
+       FROM p
+      WHERE (s >= $2 OR (s >= $3 AND shared >= $4))
+        AND NOT EXISTS (SELECT 1 FROM conflicts c WHERE (c.existing_id, c.newer_id) IN (((a).id, (b).id), ((b).id, (a).id)))
+      ORDER BY s DESC LIMIT $5`,
+    [since, CANDIDATES.similarity, CANDIDATES.withSharedTags, CANDIDATES.sharedTags, CANDIDATES.max]);
+  const complete = rows.length < CANDIDATES.max;
+  return c.json({
+    since,
+    // Mark this time with POST /consolidate/checked once the pairs are checked. If the list was cut short,
+    // the mark stays where it was, so the rest come back next time.
+    checked_until: complete ? state.now.toISOString() : since,
+    complete,
+    pairs: rows.map(({ similarity, a, b }) => {
+      // By when each was first saved: edits like a tag backfill touch updated_at without making a fact newer.
+      const [older, newer] = Date.parse(String(a.created_at)) <= Date.parse(String(b.created_at)) ? [a, b] : [b, a];
+      return { similarity, older, newer };
+    }),
+  });
+});
+
+app.post("/consolidate/checked", async (c) => {
+  if (!authorized(c.req.raw)) return c.json({ error: "Unauthorized" }, 401);
+  const until = String((await c.req.json().catch(() => ({}))).until ?? "");
+  const at = Date.parse(until);
+  if (!until || Number.isNaN(at) || at > Date.now() + 60_000)
+    return c.json({ error: "Pass until: the checked_until time GET /consolidate returned." }, 400);
+  await pool.query(
+    `INSERT INTO settings (key, value) VALUES ('consolidated_at', $1)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    [new Date(at).toISOString()]);
+  return c.json({ checked_until: new Date(at).toISOString() });
+});
+
 export default app;

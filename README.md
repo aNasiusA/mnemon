@@ -210,6 +210,7 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 | `ownmind list` | Shows the newest memories. Options: `--category`, `--tag`, `--limit`. |
 | `ownmind profile [context]` | Shows what every AI loads at the start of a chat, e.g. `ownmind profile "fixing a Hono route"`. |
 | `ownmind forget <id>` | Archives a memory. |
+| `ownmind consolidate` | Lists pairs of memories that may contradict each other, for an AI to check (see [Consolidation](#consolidation)). `--json` for scripts, `--all` to ignore the last check, `--done <time>` to mark them checked. |
 | `ownmind ui` | Opens the [web UI](#web-ui) in your browser. |
 | `ownmind ui password` | Changes the web UI password (typed hidden, twice). `--password-stdin` reads it from a pipe instead. |
 | `ownmind logout` | Removes the saved key from this computer. |
@@ -344,6 +345,28 @@ OwnMind can tell that two memories share a topic, but not that they disagree, so
 | New is inferred, old is stated, importance 4-5 | It goes to **Review** in the web UI. The stated one stays in use, and the new one is left out of `recall` and the profile until you decide. |
 
 Importance is the higher of the two, and `user` and `preference` memories always count as 4 or more. The one that loses is archived, never deleted, and every decision is listed under Review's settled tab.
+
+## Consolidation
+
+The conflict rules only see contradictions an AI declares while saving. To catch ones already in your memory, `ownmind consolidate` lists pairs of memories that share a topic (by text similarity, or a weaker similarity plus 3 shared tags). After the first run, it only lists pairs where a memory changed since the last check, and pairs already settled by the conflict rules never come back.
+
+Checking the pairs needs an AI, so give this to any AI tool that has OwnMind connected and can run commands, e.g. as a nightly scheduled task in Claude Code:
+
+```text
+Consolidate my OwnMind memories.
+1. Run `ownmind consolidate --json`. If there are no pairs, stop.
+2. For each pair, compare the two memories and decide:
+   - Contradiction (both can't be true now, e.g. a changed address or a reversed preference):
+     call OwnMind's update_memory on the memory that is true now (usually the newer one)
+     with replaces: [the other id]. The conflict rules decide what happens.
+   - Duplicate (one says everything the other says): the same, keeping the more complete one.
+   - Anything else, or unsure: leave both.
+   Never edit content, call forget or change provenance.
+3. Run `ownmind consolidate --done <checked_until from step 1>`.
+4. Reply with one line per change: the ids, your decision and what OwnMind said.
+```
+
+The conflict rules still protect what you said: an inferred memory can't replace a stated one without your review.
 
 ## Search
 
