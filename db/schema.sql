@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS conflicts (
   resolution  text        CHECK (resolution IN ('keep_existing', 'use_newer', 'keep_both', 'merged'))
 );
 
+-- v1.6: small server settings, e.g. the web UI password set with `mnemon ui password` (scrypt hash, never plain text).
+CREATE TABLE IF NOT EXISTS settings (
+  key        text PRIMARY KEY,
+  value      text        NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS conflicts_open_idx ON conflicts (created_at) WHERE resolved_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS memories_search_idx ON memories USING gin (search);
