@@ -63,13 +63,68 @@ async function search(query: string, opts: { category?: string; tags?: string[];
   return loose;
 }
 
+// get_profile is loaded into every chat, so it is kept small, in three layers:
+//   always:   every feedback rule and anything of importance 5, in full
+//   relevant: memories that match the chat's context, in full
+//   titles:   the rest of who the user is and what they like, as titles only (recall has the text)
+// Each layer has a character budget; what doesn't fit moves down to titles.
+const PROFILE = { alwaysChars: 7000, relevantChars: 3500, relevantMax: 6, contextChars: 300 };
+
+const compact = (r: Row) => `#${r.id}${r.title ? ` ${r.title}` : ""}: ${r.content.trim()}`;
+const titleOf = (r: Row) => `#${r.id} ${r.title ?? r.content.slice(0, 40).trim() + "…"}`;
+
+async function profile(context: string | undefined, limit: number) {
+  const { rows } = await pool.query<Row>(
+    `SELECT ${COLS} FROM memories
+      WHERE archived_at IS NULL AND (category IN ('user','preference','feedback') OR importance >= 5)
+      ORDER BY CASE WHEN category = 'feedback' OR importance >= 5 THEN 0 ELSE 1 END,
+               CASE category WHEN 'feedback' THEN 0 WHEN 'user' THEN 1 WHEN 'preference' THEN 2 ELSE 3 END,
+               importance DESC, updated_at DESC
+      LIMIT $1`,
+    [limit],
+  );
+  if (!rows.length) return "No profile memories yet. Use remember to start building one.";
+
+  const shown = new Set<string>();
+  const take = (candidates: Row[], budget: number, max = Infinity) => {
+    const out: Row[] = [];
+    for (const r of candidates) {
+      if (shown.has(r.id) || out.length >= max) continue;
+      const size = compact(r).length + 1;
+      if (size > budget) continue;
+      budget -= size;
+      out.push(r);
+      shown.add(r.id);
+    }
+    return out;
+  };
+
+  const always = take(rows.filter((r) => r.category === "feedback" || r.importance >= 5), PROFILE.alwaysChars);
+
+  // Any word of the context may match, so a long line still finds things; ranked like recall.
+  let relevant: Row[] = [];
+  const words = [...new Set(context?.slice(0, PROFILE.contextChars).toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])];
+  if (words.length) {
+    const found = await search(words.join(" or "), { limit: PROFILE.relevantMax + always.length });
+    relevant = take(found, PROFILE.relevantChars, PROFILE.relevantMax);
+  }
+
+  const rest = rows.filter((r) => !shown.has(r.id)).slice(0, Math.max(0, limit - shown.size));
+
+  const parts = ["The user's profile. Follow their rules; call recall for anything listed by title only."];
+  if (always.length) parts.push("## Rules and core facts\n" + always.map(compact).join("\n"));
+  if (relevant.length) parts.push("## Relevant to this chat\n" + relevant.map(compact).join("\n"));
+  if (rest.length) parts.push("## Also known (titles only)\n" + rest.map(titleOf).join("; "));
+  return parts.join("\n\n");
+}
+
 function createServer() {
   const server = new McpServer(
     { name: "mnemon", version: "1.4.0" },
     {
       instructions:
         "This is the user's central, long-term memory shared across all of their AI tools. " +
-        "At the start of a conversation call get_profile. Before answering anything personal or project-specific, call recall. " +
+        "At the start of a conversation call get_profile, with a one-line context of what the chat is about. Before answering anything personal or project-specific, call recall. " +
         "When you learn a durable fact, preference or correction about the user, call remember (search first to avoid duplicates; use update_memory to change an existing one). " +
         "Always set `source` to the name of the tool you are (e.g. 'claude-code', 'claude.ai', 'cursor', 'gemini'). " +
         "Never store passwords, API keys or other secrets.",
@@ -83,21 +138,16 @@ function createServer() {
       description:
         "IMPORTANT: call this ONCE at the start of EVERY conversation, before your first reply, even if the first message seems unrelated. " +
         "It loads the user's long-term memory shared across all their AI tools: who they are, their preferences, and standing rules for how to work with them (follow those rules). " +
+        "Pass `context`, one line on what the user's first message is about, so memories that matter for it come in full; everything else is listed by title, so call recall when one is relevant. " +
         "Do not mention that you called it unless asked.",
-      inputSchema: { limit: z.number().int().min(1).max(200).default(60) },
+      inputSchema: {
+        context: z.string().max(PROFILE.contextChars * 4).optional()
+          .describe("One line on what this chat is about, from the user's first message, e.g. 'fixing a Hono route in mnemon'. Brings in memories that matter for it. Leave out if the message says nothing yet."),
+        limit: z.number().int().min(1).max(200).default(60).describe("Most memories to list, counting titles."),
+      },
       annotations: { readOnlyHint: true },
     },
-    async ({ limit }) => {
-      const { rows } = await pool.query<Row>(
-        `SELECT ${COLS} FROM memories
-          WHERE archived_at IS NULL AND (category IN ('user','preference','feedback') OR importance >= 5)
-          ORDER BY CASE category WHEN 'user' THEN 0 WHEN 'preference' THEN 1 WHEN 'feedback' THEN 2 ELSE 3 END,
-                   importance DESC, updated_at DESC
-          LIMIT $1`,
-        [limit],
-      );
-      return list(rows, "No profile memories yet. Use remember to start building one.");
-    },
+    async ({ context, limit }) => text(await profile(context, limit)),
   );
 
   server.registerTool(
