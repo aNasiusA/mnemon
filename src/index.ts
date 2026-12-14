@@ -77,9 +77,9 @@ async function settle(db: PoolClient, newer: Row, ids: number[]): Promise<string
     db.query(`UPDATE memories SET archived_at = now(), archive_reason = $2, updated_at = now() WHERE id = $1`, [id, reason]);
   const log = (old: Row, resolution: "use_newer" | "keep_existing" | null, reason: string | null = null) =>
     db.query(
-      `INSERT INTO conflicts (existing_id, newer_id, reason, resolved_at, resolved_by, resolution)
-       VALUES ($1, $2, $3, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END, CASE WHEN $4::text IS NULL THEN NULL ELSE 'auto' END, $4)`,
-      [old.id, newer.id, reason, resolution]);
+      `INSERT INTO conflicts (existing_id, newer_id, reason, resolved_at, resolved_by, resolution, existing_content, newer_content)
+       VALUES ($1, $2, $3, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END, CASE WHEN $4::text IS NULL THEN NULL ELSE 'auto' END, $4, $5, $6)`,
+      [old.id, newer.id, reason, resolution, old.content, newer.content]);
 
   const { rows: olds } = await db.query<Row>(
     `SELECT ${COLS} FROM memories WHERE archived_at IS NULL AND id = ANY($1::bigint[]) AND id <> $2 ORDER BY id FOR UPDATE`,

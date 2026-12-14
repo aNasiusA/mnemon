@@ -68,6 +68,11 @@ CREATE TABLE IF NOT EXISTS conflicts (
   resolution  text        CHECK (resolution IN ('keep_existing', 'use_newer', 'keep_both', 'merged'))
 );
 
+-- v2.1: what both memories said when the conflict was settled, for Review's before-and-after page
+-- (a merge rewrites the first memory, so its old text would be lost otherwise).
+ALTER TABLE conflicts ADD COLUMN IF NOT EXISTS existing_content text;
+ALTER TABLE conflicts ADD COLUMN IF NOT EXISTS newer_content text;
+
 -- v1.6: small server settings, e.g. the web UI password set with `ownmind ui password` (scrypt hash, never plain text).
 CREATE TABLE IF NOT EXISTS settings (
   key        text PRIMARY KEY,

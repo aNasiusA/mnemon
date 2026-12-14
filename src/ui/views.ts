@@ -11,7 +11,11 @@ export type Memory = {
 };
 export type Conflict = { id: string; reason: string | null; created_at: Date; existing: Memory; newer: Memory };
 export type Settled = { id: string; title: string; resolution: string; resolved_by: string; resolved_at: Date };
-export type Counts = { total: number; open: number; archived: number; byCategory: Record<string, number> };
+export type SettledDetail = {
+  id: string; reason: string | null; created_at: Date; resolved_at: Date; resolved_by: string; resolution: string;
+  existing: Memory; newer: Memory; existingBefore: string | null; newerBefore: string;
+};
+export type Counts ={ total: number; open: number; archived: number; byCategory: Record<string, number> };
 
 const CATEGORY_ICONS: Record<string, IconName> = {
   user: "user", preference: "slidersHorizontal", feedback: "messageSquareQuote",
@@ -64,6 +68,8 @@ h2{margin:0;font-size:20px;font-weight:600}
 .btn.dark{background:var(--ink);border-color:var(--ink);color:#fff}
 .btn.dark:hover{background:#000}
 .btn.sm{min-height:36px;padding:6px 12px;font-size:13px}
+.btn:disabled,.btn:disabled:hover{opacity:.4;cursor:not-allowed;background:#fff}
+.btn.dark:disabled,.btn.dark:disabled:hover{background:var(--ink)}
 .btn.text{border:0;background:none;text-decoration:underline;font-weight:400;padding:10px 8px}
 .search{display:flex;align-items:center;gap:10px;border:1px solid var(--line2);border-radius:10px;padding:0 14px;color:var(--muted)}
 .search input{border:0;outline:0;background:none;width:100%;padding:12px 0;font-size:15px;color:var(--ink)}
@@ -85,6 +91,22 @@ tbody th{font-weight:500}
 .chip{display:inline-block;border-radius:5px;padding:1px 8px;font-size:12px;font-weight:500;white-space:nowrap}
 .chip.stated{background:var(--stated-bg);color:var(--stated)}
 .chip.inferred{background:var(--inferred-bg);color:var(--inferred)}
+.chip.active{background:#EAF5EE;color:var(--ok)}
+.chip.archived{background:var(--soft);color:var(--muted)}
+.chip.changed{background:#FFF4D6;color:#8A5A00}
+a.link{text-decoration:underline}
+tbody th a:hover{text-decoration:underline}
+.body-view{margin:0;font-size:16px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere}
+.title-view{margin:0;font-size:36px;font-weight:600;letter-spacing:-.015em;line-height:1.25}
+.banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--side);border-radius:10px;padding:12px 16px}
+.banner .r{margin-left:auto}
+.stage{display:flex;flex-direction:column;gap:12px}
+.stage h2{font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);display:flex;align-items:center;gap:8px}
+.side-by .foot2{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.side-by .foot2 a{font-size:12px;text-decoration:underline;color:var(--muted)}
+.side-by .foot2 a:hover{color:var(--ink)}
+.side-by.gone{opacity:.7}
+.side-by.gone p{text-decoration:line-through;text-decoration-color:#B9B8B4}
 .dots{font-size:12px;letter-spacing:1px;white-space:nowrap}
 .tag{background:var(--soft);border-radius:5px;padding:2px 8px;font-size:13px}
 .more{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:13px}
@@ -176,6 +198,16 @@ document.querySelectorAll("[data-eye]").forEach((b) => {
     b.setAttribute("aria-label", show ? "Hide password" : "Show password");
     input.focus();
   });
+});
+// Save stays off until the form differs from what was loaded (and goes off again if you undo the edit).
+document.querySelectorAll("form[data-dirty]").forEach((f) => {
+  const btn = f.querySelector("[data-save]");
+  const snap = () => new URLSearchParams(new FormData(f)).toString();
+  const start = snap();
+  const check = () => { btn.disabled = snap() === start; };
+  check();
+  f.addEventListener("input", check);
+  f.addEventListener("change", check);
 });
 document.querySelectorAll("form[data-confirm]").forEach((f) => f.addEventListener("submit", (e) => { if (!confirm(f.dataset.confirm)) e.preventDefault(); }));
 `;
@@ -296,7 +328,7 @@ export function memoriesView(nonce: string, counts: Counts, opts: { rows: Memory
 }
 
 // ---- Edit or create one memory
-export function editorView(nonce: string, counts: Counts, opts: { m: Partial<Memory> & { content: string }; error?: string; saved?: boolean }) {
+export function editorView(nonce: string, counts: Counts, opts: { m: Partial<Memory> & { content: string }; error?: string; saved?: boolean; restored?: boolean }) {
   const { m } = opts;
   const isNew = !m.id;
   const prov = m.provenance ?? "stated";
@@ -307,8 +339,10 @@ export function editorView(nonce: string, counts: Counts, opts: { m: Partial<Mem
     ${isNew ? "" : html`<span class="r">#${m.id} · updated ${m.updated_at ? day(m.updated_at) : ""}</span>`}
   </div>
   ${opts.saved ? html`<div class="flash" role="status">${ico("check")}Saved. Every AI gets this version the next time it recalls.</div>` : ""}
+  ${opts.restored ? html`<div class="flash" role="status">${ico("archiveRestore")}Restored. Your AI tools can recall it again.</div>` : ""}
   ${opts.error ? html`<div class="error" role="alert">${opts.error}</div>` : ""}
-  <form method="post" action="${isNew ? "/app/memories" : `/app/memories/${m.id}`}" style="display:flex;flex-direction:column;gap:22px">
+  <form method="post" action="${isNew ? "/app/memories" : `/app/memories/${m.id}`}" style="display:flex;flex-direction:column;gap:22px"${
+    isNew || opts.error ? "" : raw(" data-dirty")}>
     <label><span class="sr">Title</span><input class="title-in" name="title" value="${m.title ?? ""}" placeholder="Untitled" maxlength="60" required></label>
     <dl class="props">
       <dt>Category</dt>
@@ -328,7 +362,7 @@ export function editorView(nonce: string, counts: Counts, opts: { m: Partial<Mem
     <hr class="rule">
     <label class="body-in"><span>Memory</span><textarea name="content" rows="8" required maxlength="4000">${m.content}</textarea></label>
     <div class="actions">
-      <button class="btn dark" type="submit">${ico("check")}${isNew ? "Save memory" : "Save changes"}</button>
+      <button class="btn dark" type="submit" data-save>${ico("check")}${isNew ? "Save memory" : "Save changes"}</button>
       <a class="btn" href="/app/memories">Cancel</a>
       ${isNew ? "" : html`<button class="btn text" style="margin-left:auto" type="submit" form="archive-form">${ico("archive")}Archive this memory</button>`}
     </div>
@@ -349,14 +383,47 @@ export function archiveView(nonce: string, counts: Counts, opts: { rows: Memory[
     <thead><tr><th scope="col" style="width:18%">Title</th><th scope="col" style="width:34%">Memory</th><th scope="col" style="width:28%">Why it was archived</th>
       <th scope="col" style="width:9%">Archived</th><th scope="col" style="width:11%"><span class="sr">Restore</span></th></tr></thead>
     <tbody>${opts.rows.map((m) => html`<tr>
-      <th scope="row"><div class="clip">${titleOf(m)}</div></th>
+      <th scope="row"><a class="clip" style="display:block" href="/app/archive/${m.id}">${titleOf(m)}</a></th>
       <td class="muted"><div class="clip">${m.content}</div></td>
-      <td>${m.archive_reason || html`<span class="muted">No reason recorded</span>`}</td>
+      <td>${m.archive_reason ? reasonLinks(m.archive_reason) : html`<span class="muted">No reason recorded</span>`}</td>
       <td class="muted">${m.archived_at ? day(m.archived_at) : ""}</td>
       <td style="text-align:right"><form method="post" action="/app/archive/${m.id}/restore"><button class="btn sm" type="submit">${ico("archiveRestore", 14)}Restore</button></form></td>
     </tr>`)}</tbody>
   </table></div>`
     : html`<div class="empty"><strong>${opts.q ? "Nothing found" : "The archive is empty"}</strong>${opts.q ? "No archived memory matches." : "Memories you or your AI tools archive show up here."}</div>`}
+</div>`);
+}
+
+// Archive reasons name other memories as "#12": make those links (each memory's page redirects if it's archived).
+function reasonLinks(reason: string) {
+  return reason.split(/(#\d+)/).map((part) =>
+    /^#\d+$/.test(part) ? html`<a class="link" href="/app/memories/${part.slice(1)}">${part}</a>` : part);
+}
+
+// ---- One archived memory, read only
+export function archivedView(nonce: string, counts: Counts, opts: { m: Memory }) {
+  const { m } = opts;
+  return shell({ title: titleOf(m), nonce, active: "archive", counts }, html`<div class="wrap editor">
+  <div class="crumbs">
+    <a href="/app/archive">${ico("arrowLeft", 14)} Archive</a><span aria-hidden="true">/</span><span>${cap(m.category)}</span>
+    <span class="r">#${m.id} · archived ${m.archived_at ? day(m.archived_at) : ""}</span>
+  </div>
+  <div class="banner">${ico("archive")}<span>Archived. No AI loads this memory. Restore it to recall and edit it again.</span>
+    <form class="r" method="post" action="/app/archive/${m.id}/restore"><input type="hidden" name="back" value="memory">
+      <button class="btn dark sm" type="submit">${ico("archiveRestore", 14)}Restore</button></form></div>
+  <h1 class="title-view">${titleOf(m)}</h1>
+  <dl class="props">
+    <dt>Why archived</dt><dd>${m.archive_reason ? reasonLinks(m.archive_reason) : html`<span class="muted">No reason recorded</span>`}</dd>
+    <dt>Archived</dt><dd>${m.archived_at ? stamp(m.archived_at) : ""}</dd>
+    <dt>Category</dt><dd>${cap(m.category)}</dd>
+    <dt>Provenance</dt><dd>${chip(m.provenance)}</dd>
+    <dt>Importance</dt><dd>${dots(m.importance)}</dd>
+    <dt>Tags</dt><dd>${m.tags.length ? m.tags.map((t) => html`<span class="tag">${t}</span>`) : html`<span class="muted">None</span>`}</dd>
+    <dt>Saved by</dt><dd>${m.source}</dd>
+    <dt>Created</dt><dd>${stamp(m.created_at)}</dd>
+  </dl>
+  <hr class="rule">
+  <div class="body-in"><span>Memory</span><p class="body-view">${m.content}</p></div>
 </div>`);
 }
 
@@ -411,9 +478,10 @@ export function reviewView(nonce: string, counts: Counts, opts: { tab: "open" | 
   ${opts.tab === "settled"
     ? opts.settled.length
       ? html`<div class="tbl"><table>
-      <thead><tr><th scope="col" style="width:34%">Topic</th><th scope="col" style="width:30%">Outcome</th><th scope="col" style="width:20%">Settled by</th><th scope="col" style="width:16%">When</th></tr></thead>
-      <tbody>${opts.settled.map((s) => html`<tr><th scope="row"><div class="clip">${s.title}</div></th><td>${RESOLUTIONS[s.resolution] ?? s.resolution}</td>
-        <td class="muted">${s.resolved_by === "auto" ? "Automatically" : "You"}</td><td class="muted">${day(s.resolved_at)}</td></tr>`)}</tbody>
+      <thead><tr><th scope="col" style="width:32%">Topic</th><th scope="col" style="width:24%">Outcome</th><th scope="col" style="width:18%">Settled by</th><th scope="col" style="width:12%">When</th><th scope="col" style="width:14%"><span class="sr">Open</span></th></tr></thead>
+      <tbody>${opts.settled.map((s) => html`<tr><th scope="row"><a class="clip" style="display:block" href="/app/review/${s.id}">${s.title}</a></th><td>${RESOLUTIONS[s.resolution] ?? s.resolution}</td>
+        <td class="muted">${s.resolved_by === "auto" ? "Automatically" : "You"}</td><td class="muted">${day(s.resolved_at)}</td>
+        <td style="text-align:right"><a class="btn sm" href="/app/review/${s.id}" aria-label="Open before and after for ${s.title}">Open</a></td></tr>`)}</tbody>
     </table></div>`
       : html`<div class="empty"><strong>Nothing settled yet</strong>Conflicts you settle here, and ones settled by the rules, show up in this list.</div>`
     : opts.current
@@ -423,6 +491,56 @@ export function reviewView(nonce: string, counts: Counts, opts: { tab: "open" | 
       <span class="d clip muted">${c.existing.content} → ${c.newer.content}</span>
       <span class="m">${cap(c.existing.category)} · importance ${Math.max(c.existing.importance, c.newer.importance)} · ${day(c.created_at)}</span></a>`)}</div>` : ""}`
       : html`<div class="empty"><strong>All clear</strong>When an AI saves something that contradicts what you said, and it matters, it lands here for you to settle.</div>`}
+</div>`);
+}
+
+// ---- One settled conflict: before and after
+const OUTCOMES: Record<string, string> = {
+  keep_existing: "The first memory stayed. The newer one was archived.",
+  use_newer: "The newer memory replaced the first, which was archived.",
+  keep_both: "Both memories stayed in use.",
+  merged: "The two became one memory. The newer one was archived.",
+};
+
+export function settledView(nonce: string, counts: Counts, d: SettledDetail) {
+  const { existing: a, newer: b } = d;
+  const who = d.resolved_by === "auto" ? "Settled automatically by your conflict rules" : "You settled this";
+  const before = (m: Memory, label: string, text: string | null, cls = "") => html`<div class="side-by ${cls}">
+      <div class="top">${chip(m.provenance, ` · ${label}`)}<span>#${m.id} · ${m.source}</span></div>
+      ${text === null
+        ? html`<p class="muted" style="font-size:14px">The text from before the merge wasn't kept. Conflicts settled from now on keep it.</p>`
+        : html`<p>${text}</p>`}
+      <small>Importance ${m.importance} of 5</small>
+    </div>`;
+  const after = (m: Memory, was: string | null) => {
+    const gone = !!m.archived_at;
+    const changed = was !== null && was !== m.content;
+    return html`<div class="side-by ${gone ? "gone" : ""}">
+      <div class="top"><span>${gone ? html`<span class="chip archived">Archived</span>` : html`<span class="chip active">In use</span>`}
+        ${changed ? html` <span class="chip changed">${d.resolution === "merged" && !gone ? "Merged text" : "Edited since"}</span>` : ""}</span>
+        <span>#${m.id}</span></div>
+      <p>${m.content}</p>
+      <div class="foot2"><small>${gone ? (m.archive_reason ? reasonLinks(m.archive_reason) : "Archived") : html`${cap(m.provenance)} · importance ${m.importance} of 5`}</small>
+        <a href="${gone ? `/app/archive/${m.id}` : `/app/memories/${m.id}`}">Open memory</a></div>
+    </div>`;
+  };
+  return shell({ title: `Settled: ${titleOf(a)}`, nonce, active: "review", counts }, html`<div class="wrap narrow">
+  <div class="crumbs">
+    <a href="/app/review?tab=settled">${ico("arrowLeft", 14)} Settled</a><span aria-hidden="true">/</span><span>${cap(a.category)}</span>
+    <span class="r">Conflict #${d.id} · raised ${day(d.created_at)}</span>
+  </div>
+  <header><h1>${titleOf(a)}</h1>
+    <p class="sub">${RESOLUTIONS[d.resolution] ?? d.resolution}. ${who} on ${stamp(d.resolved_at)}.</p></header>
+  ${d.reason ? html`<div class="banner">${ico("info")}<span>${d.reason}</span></div>` : ""}
+  <section class="stage" aria-labelledby="h-before">
+    <h2 id="h-before">Before</h2>
+    <div class="pair">${before(a, "first", d.existingBefore)}${before(b, "newer", d.newerBefore, "newer")}</div>
+  </section>
+  <section class="stage" aria-labelledby="h-after">
+    <h2 id="h-after">After</h2>
+    <p class="muted" style="margin:0">${OUTCOMES[d.resolution] ?? ""} This is how both memories stand today.</p>
+    <div class="pair">${after(a, d.existingBefore)}${after(b, d.newerBefore)}</div>
+  </section>
 </div>`);
 }
 

@@ -6,8 +6,8 @@ import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Pool } from "pg";
 import {
-  CATEGORIES, archiveView, editorView, loginView, memoriesView, notFoundView, reviewView,
-  type Conflict, type Counts, type ListFilters, type Memory, type Settled,
+  CATEGORIES, archiveView, archivedView, editorView, loginView, memoriesView, notFoundView, reviewView, settledView,
+  type Conflict, type Counts, type ListFilters, type Memory, type Settled, type SettledDetail,
 } from "./views.ts";
 
 const COLS = "id, title, content, category, tags, source, importance, provenance, created_at, updated_at, archived_at, archive_reason";
@@ -241,12 +241,16 @@ export function createUi(pool: Pool, opts: { authorized: (req: Request) => boole
   });
 
   ui.get("/memories/:id{[0-9]+}", async (c) => {
+    const id = c.req.param("id");
     const [{ rows }, k] = await Promise.all([
-      pool.query<Memory>(`SELECT ${COLS} FROM memories WHERE id = $1 AND archived_at IS NULL`, [c.req.param("id")]),
+      pool.query<Memory>(`SELECT ${COLS} FROM memories WHERE id = $1`, [id]),
       counts(),
     ]);
     if (!rows[0]) return c.html(notFoundView(c.get("nonce"), k), 404);
-    return c.html(editorView(c.get("nonce"), k, { m: rows[0], saved: c.req.query("saved") === "1" }));
+    if (rows[0].archived_at) return c.redirect(`/app/archive/${id}`);
+    return c.html(editorView(c.get("nonce"), k, {
+      m: rows[0], saved: c.req.query("saved") === "1", restored: c.req.query("restored") === "1",
+    }));
   });
 
   ui.post("/memories/:id{[0-9]+}", async (c) => {
@@ -283,11 +287,24 @@ export function createUi(pool: Pool, opts: { authorized: (req: Request) => boole
     return c.html(archiveView(c.get("nonce"), k, { rows, q, restored }));
   });
 
+  ui.get("/archive/:id{[0-9]+}", async (c) => {
+    const id = c.req.param("id");
+    const [{ rows }, k] = await Promise.all([
+      pool.query<Memory>(`SELECT ${COLS} FROM memories WHERE id = $1`, [id]),
+      counts(),
+    ]);
+    if (!rows[0]) return c.html(notFoundView(c.get("nonce"), k), 404);
+    if (!rows[0].archived_at) return c.redirect(`/app/memories/${id}`);
+    return c.html(archivedView(c.get("nonce"), k, { m: rows[0] }));
+  });
+
   ui.post("/archive/:id{[0-9]+}/restore", async (c) => {
+    const id = c.req.param("id");
     await pool.query(
-      `UPDATE memories SET archived_at = NULL, archive_reason = NULL, updated_at = now() WHERE id = $1`,
-      [c.req.param("id")]);
-    return c.redirect("/app/archive?restored=1", 303);
+      `UPDATE memories SET archived_at = NULL, archive_reason = NULL, updated_at = now() WHERE id = $1`, [id]);
+    // From the memory's own page, land on it (now editable); from the list, stay on the list.
+    const back = str((await c.req.parseBody()).back);
+    return c.redirect(back === "memory" ? `/app/memories/${id}?restored=1` : "/app/archive?restored=1", 303);
   });
 
   // ---- review queue
@@ -327,6 +344,34 @@ export function createUi(pool: Pool, opts: { authorized: (req: Request) => boole
     }));
   });
 
+  // One settled conflict: both memories as they were, then as they are now.
+  ui.get("/review/:id{[0-9]+}", async (c) => {
+    const id = c.req.param("id");
+    const [{ rows }, k] = await Promise.all([
+      pool.query<{ existing_id: string; newer_id: string; reason: string | null; created_at: Date; resolved_at: Date | null;
+                   resolved_by: string | null; resolution: string | null; existing_content: string | null; newer_content: string | null }>(
+        `SELECT existing_id, newer_id, reason, created_at, resolved_at, resolved_by, resolution, existing_content, newer_content
+           FROM conflicts WHERE id = $1`, [id]),
+      counts(),
+    ]);
+    const r = rows[0];
+    if (!r) return c.html(notFoundView(c.get("nonce"), k), 404);
+    if (!r.resolved_at) return c.redirect(`/app/review?id=${id}`);
+    const { rows: mems } = await pool.query<Memory>(
+      `SELECT ${COLS} FROM memories WHERE id = ANY($1::bigint[])`, [[r.existing_id, r.newer_id]]);
+    const byId = new Map(mems.map((m) => [String(m.id), m]));
+    const existing = byId.get(String(r.existing_id))!, newer = byId.get(String(r.newer_id))!;
+    const d: SettledDetail = {
+      id, reason: r.reason, created_at: r.created_at, resolved_at: r.resolved_at,
+      resolved_by: r.resolved_by ?? "you", resolution: r.resolution ?? "",
+      existing, newer,
+      // Older conflicts kept no copy. Only a merge rewrites a memory, so otherwise today's text is the text from then.
+      existingBefore: r.existing_content ?? (r.resolution === "merged" ? null : existing.content),
+      newerBefore: r.newer_content ?? newer.content,
+    };
+    return c.html(settledView(c.get("nonce"), k, d));
+  });
+
   ui.post("/review/:id{[0-9]+}", async (c) => {
     const body = await c.req.parseBody();
     const action = str(body.action);
@@ -342,6 +387,11 @@ export function createUi(pool: Pool, opts: { authorized: (req: Request) => boole
         [c.req.param("id")]);
       if (rows[0]) {
         const { existing_id: a, newer_id: b } = rows[0];
+        // Keep both texts as they are now, before a merge rewrites one, for the before-and-after page.
+        await db.query(
+          `UPDATE conflicts SET existing_content = (SELECT content FROM memories WHERE id = $2),
+                                newer_content    = (SELECT content FROM memories WHERE id = $3) WHERE id = $1`,
+          [c.req.param("id"), a, b]);
         if (action === "keep_existing") await archive(db, b, `Lost a conflict with #${a}. You kept the other one.`);
         if (action === "use_newer") {
           await archive(db, a, `Replaced by #${b}, which you chose in Review.`);
