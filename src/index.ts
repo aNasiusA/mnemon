@@ -14,15 +14,23 @@ attachDatabasePool(pool);
 const CATEGORIES = ["user", "preference", "feedback", "project", "reference", "fact"] as const;
 // Tags are searched, so synonyms in them let a search find a memory without sharing its words.
 const TAGS_HINT = "Lowercase topics plus 2-4 search words the text lacks, e.g. ['fitness','workout','gym'].";
-const COLS = "id, title, content, category, tags, source, importance, created_at, updated_at";
+const COLS = "id, title, content, category, tags, source, importance, provenance, created_at, updated_at";
+// What an AI may save in one memory. Longer text is usually several facts, and every read pays for it.
+// (The web UI still takes up to 4,000 characters from the user.)
+const MAX_CONTENT = 1500;
 
 type Row = {
   id: string; title: string | null; content: string; category: string; tags: string[]; source: string;
-  importance: number; created_at: Date; updated_at: Date; score?: number;
+  importance: number; provenance: "stated" | "inferred"; created_at: Date; updated_at: Date; score?: number;
 };
 
+// Feedback and top preferences tell an AI how to behave, so only the user can make them rules:
+// one an AI inferred is shown as unconfirmed and never loaded in full into every chat.
+const isRuleLike = (r: Row) => r.category === "feedback" || (r.category === "preference" && r.importance >= 5);
+const unconfirmed = (r: Row) => isRuleLike(r) && r.provenance === "inferred";
+
 const fmt = (r: Row) =>
-  `#${r.id}${r.title ? ` "${r.title}"` : ""} [${r.category}${r.tags.length ? ` · ${r.tags.join(", ")}` : ""}] (imp ${r.importance}, from ${r.source}, ${r.updated_at.toISOString().slice(0, 10)})\n${r.content}`;
+  `#${r.id}${r.title ? ` "${r.title}"` : ""} [${r.category}${r.tags.length ? ` · ${r.tags.join(", ")}` : ""}] (imp ${r.importance}, ${r.provenance}, from ${r.source}, ${r.updated_at.toISOString().slice(0, 10)})\n${r.content}`;
 
 // A pointer: enough to tell whether a memory matters, not the memory itself. get_memory has the full text.
 const SNIPPET = 110;
@@ -31,7 +39,7 @@ const snippet = (s: string) => {
   return flat.length <= SNIPPET ? flat : flat.slice(0, SNIPPET).replace(/\s+\S*$/, "") + "…";
 };
 const pointer = (r: Row) =>
-  `#${r.id} ${r.title ?? ""} [${r.category}, ${r.updated_at.toISOString().slice(0, 10)}]: ${snippet(r.content)}`;
+  `#${r.id} ${r.title ?? ""} [${r.category}${unconfirmed(r) ? ", inferred: confirm with the user" : ""}, ${r.updated_at.toISOString().slice(0, 10)}]: ${snippet(r.content)}`;
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const list = (rows: Row[], empty: string) => text(rows.length ? rows.map(fmt).join("\n\n") : empty);
@@ -97,15 +105,16 @@ async function searchAll(queries: string[], opts: { category?: string; tags?: st
 }
 
 // get_profile is loaded into every chat, so it only sends in full what every chat needs:
-//   rules:    feedback of importance 4-5 and preferences of importance 5, in full, always;
-//             lower-importance feedback (usually about one topic) in full only when the context matches it
-//   core:     other importance-5 facts, as pointers
+//   rules:    stated feedback of importance 4-5 and stated preferences of importance 5, in full, always;
+//             lower-importance stated feedback (usually about one topic) in full only when the context matches it
+//   core:     other importance-5 memories, as pointers (inferred "rules" here are marked unconfirmed)
 //   relevant: other memories that match the chat's context, as pointers (get_memory has the text)
 //   titles:   the rest of who the user is and what they like, as titles only
-// Each layer has a character budget; what doesn't fit moves down to titles.
-const PROFILE = { rulesChars: 5000, coreChars: 1000, relevantChars: 1500, relevantMax: 6, contextChars: 300, minScore: 0.6 };
+// Each layer has a character budget; what doesn't fit moves down to titles. One rule shows at most ruleChars,
+// so a long one can't crowd out the others.
+const PROFILE = { rulesChars: 5000, ruleChars: 500, coreChars: 1000, relevantChars: 1500, relevantMax: 6, contextChars: 300, minScore: 0.6 };
 
-const isRule = (r: Row) => r.category === "feedback" || (r.category === "preference" && r.importance >= 5);
+const isRule = (r: Row) => isRuleLike(r) && r.provenance === "stated";
 const alwaysApplies = (r: Row) => isRule(r) && r.importance >= 4;
 
 // Words that say what kind of task a chat is, not what it is about, so they match the wrong memories.
@@ -119,8 +128,9 @@ const TASK_WORDS = new Set((
 // "works" and "fixing" are task words too: check the word without a common ending as well.
 const isTaskWord = (w: string) => TASK_WORDS.has(w) || TASK_WORDS.has(w.replace(/(ing|ed|es|s)$/, ""));
 
-const compact = (r: Row) => `#${r.id}${r.title ? ` ${r.title}` : ""}: ${r.content.trim()}`;
-const titleOf = (r: Row) => `#${r.id} ${r.title ?? r.content.slice(0, 40).trim() + "…"}`;
+const clip = (s: string, max: number) => s.length <= max ? s : s.slice(0, max).replace(/\s+\S*$/, "") + "… (get_memory for the rest)";
+const compact = (r: Row) => `#${r.id}${r.title ? ` ${r.title}` : ""}: ${clip(r.content.trim(), PROFILE.ruleChars)}`;
+const titleOf = (r: Row) => `#${r.id} ${r.title ?? r.content.slice(0, 40).trim() + "…"}${unconfirmed(r) ? " (inferred, unconfirmed)" : ""}`;
 
 async function profile(context: string | undefined, limit: number) {
   const { rows } = await pool.query<Row>(
@@ -268,7 +278,7 @@ function createServer() {
         "Returns similar memories so you can merge.",
       inputSchema: {
         title: z.string().min(2).max(60).describe("2-6 words, e.g. 'Git workflow'."),
-        content: z.string().min(3).max(4000),
+        content: z.string().min(3).max(MAX_CONTENT),
         category: z.enum(CATEGORIES).default("fact"),
         tags: z.array(z.string().max(40)).max(10).default([])
           .describe(TAGS_HINT),
@@ -303,7 +313,7 @@ function createServer() {
       inputSchema: {
         id: z.number().int().positive(),
         title: z.string().min(2).max(60).optional(),
-        content: z.string().min(3).max(4000).optional(),
+        content: z.string().min(3).max(MAX_CONTENT).optional(),
         category: z.enum(CATEGORIES).optional(),
         tags: z.array(z.string().max(40)).max(10).optional(),
         importance: z.number().int().min(1).max(5).optional(),
