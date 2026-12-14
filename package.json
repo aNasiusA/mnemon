@@ -4,7 +4,7 @@
   "description": "One long-term memory for all your AI tools: a self-hosted MCP memory server on Neon's free plan, with optional two-way Obsidian or Notion sync.",
   "type": "module",
   "bin": { "ownmind": "bin/ownmind.mjs" },
-  "files": ["bin", "src", "db", "scripts", "neon.ts", ".env.example"],
+  "files": ["bin", "src", "db", "scripts", "skills", "neon.ts", ".env.example"],
   "repository": { "type": "git", "url": "git+https://github.com/aNasiusA/ownmind.git" },
   "homepage": "https://github.com/aNasiusA/ownmind#readme",
   "bugs": "https://github.com/aNasiusA/ownmind/issues",

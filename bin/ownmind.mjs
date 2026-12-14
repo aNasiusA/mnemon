@@ -120,6 +120,19 @@ async function api(cfg, method, route, body) {
   return data;
 }
 
+// Copies the skills in skills/ (e.g. ownmind-consolidate) into Claude Code's personal skills folder, replacing
+// older copies, so they're on every project. Returns their names.
+function installSkills() {
+  const from = path.join(PKG_ROOT, "skills");
+  const to = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "skills");
+  const names = fs.existsSync(from) ? fs.readdirSync(from).filter((n) => fs.existsSync(path.join(from, n, "SKILL.md"))) : [];
+  for (const name of names) {
+    fs.rmSync(path.join(to, name), { recursive: true, force: true });
+    fs.cpSync(path.join(from, name), path.join(to, name), { recursive: true });
+  }
+  return names;
+}
+
 async function tool(cfg, name, args = {}) {
   const result = await rpc(cfg, "tools/call", { name, arguments: args });
   const out = (result.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -579,7 +592,8 @@ const commands = {
       const r = spawnSync("claude", ["mcp", "add", "--transport", "http", "--scope", "user", "ownmind", cfg.url, "--header", `Authorization: Bearer ${cfg.key}`], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
       if (r.error) fail("Couldn't run the claude command. Is Claude Code installed?");
       if (r.status !== 0) fail(`claude mcp add failed: ${r.stderr.trim()}`);
-      return ok("Added OwnMind to Claude Code for all your projects.");
+      ok("Added OwnMind to Claude Code for all your projects.");
+      return ok(`Installed the ${installSkills().map((s) => `/${s}`).join(", ")} skill. ${dim("(Claude Code loads it in new chats)")}`);
     }
     const c = CLIENTS[id];
     if (!c.merge) fail(`${c.name} can't be set up automatically yet. Use: ownmind connect ${id} --copy`);
