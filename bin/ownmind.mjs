@@ -282,6 +282,16 @@ function copyServer(dir) {
   if (!fs.existsSync(gi)) fs.writeFileSync(gi, "node_modules/\n.env\n.env.local\n.env.*.local\n.neon\n");
 }
 
+// The Obsidian sync lives in <server folder>/obsidian-sync. Your .env, state.json and node_modules are left alone.
+const SYNC_FILES = ["sync.mjs", "package.json", "package-lock.json", "install-macos.sh"];
+function copyObsidianSync(dir) {
+  const to = path.join(dir, "obsidian-sync");
+  fs.mkdirSync(to, { recursive: true });
+  for (const f of SYNC_FILES) fs.copyFileSync(path.join(PKG_ROOT, "obsidian-sync", f), path.join(to, f));
+  if (!isWin) fs.chmodSync(path.join(to, "install-macos.sh"), 0o755);
+  return to;
+}
+
 function npmInstall(dir) {
   if (!run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: dir }).ok)
     fail(`npm install failed in ${dir}. Fix the error above, then run this again.`);
@@ -516,6 +526,11 @@ const commands = {
       ok(`Server code ${was} → ${VERSION}`);
     }
     npmInstall(dir);
+    if (fs.existsSync(path.join(dir, "obsidian-sync"))) {
+      const sync = copyObsidianSync(dir);
+      if (!run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: sync }).ok) fail(`npm install failed in ${sync}.`);
+      ok("Obsidian sync updated.");
+    }
 
     step(2, total, "Upgrading the database");
     if (!runNode("scripts/setup-db.mjs", [], dir).ok) fail("Couldn't upgrade the database. Fix the error above, then run this again.");
@@ -671,6 +686,66 @@ const commands = {
     if (data.checked_until) console.log(dim(`When done: ownmind consolidate --done ${data.checked_until}`));
   },
 
+  // Two-way sync between your memories and a folder in an Obsidian vault. Runs from the server folder.
+  async sync(args, flags) {
+    if (args[0] !== "obsidian") fail(`Try ${bold("ownmind sync obsidian")}.`);
+    const dir = [savedConfig().dir, process.cwd()].filter(Boolean).find(isServerDir);
+    if (!dir) fail(`Couldn't find your OwnMind folder. Run this inside it, or run ${bold("ownmind init")} first.`);
+    const total = 5;
+    console.log(`${bold("Setting up the Obsidian sync")} ${dim(`(from ${dir})`)}`);
+    console.log(dim("Run this again any time: it picks up where it stopped."));
+
+    step(1, total, "Choosing the vault folder");
+    let target = flags.vault ?? args[1];
+    if (!target) {
+      const obsidianJson = process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support", "obsidian", "obsidian.json")
+        : process.platform === "win32" ? path.join(process.env.APPDATA ?? "", "obsidian", "obsidian.json")
+        : path.join(CONFIG_HOME, "obsidian", "obsidian.json");
+      let vaults = [];
+      try { vaults = Object.values(JSON.parse(fs.readFileSync(obsidianJson, "utf8")).vaults ?? {}).map((v) => v.path).filter((p) => p && fs.existsSync(p)); } catch {}
+      if (!vaults.length) fail(`Couldn't find an Obsidian vault. Pass one: ${bold("ownmind sync obsidian --vault /path/to/MyVault")}`);
+      console.log("  Which vault should hold your memories?");
+      target = vaults.length === 1 ? vaults[0] : await pick("Vault", vaults.map((v) => [v, v]));
+    }
+    target = path.resolve(target.replace(/^~(?=$|\/)/, os.homedir()));
+    if (!fs.existsSync(target)) fail(`${target} doesn't exist.`);
+    // A vault gets an OwnMind folder inside it. A folder you point at inside a vault is used as it is.
+    const vaultDir = fs.existsSync(path.join(target, ".obsidian")) ? path.join(target, "OwnMind") : target;
+    ok(`Notes will go in ${vaultDir}`);
+
+    step(2, total, "Creating the limited database login");
+    needNeon();
+    if (!/^\s*memory_sync\b/m.test(run("neon", ["roles", "list"], { cwd: dir, capture: true }).out) && !run("neon", ["roles", "create", "--name", "memory_sync"], { cwd: dir, capture: true }).ok)
+      fail("Couldn't create the memory_sync login. Fix the error above, then run this again.");
+    if (!runNode("scripts/setup-db.mjs", ["--sync-role"], dir).ok) fail("Couldn't give the login access. Fix the error above, then run this again.");
+    const conn = run("neon", ["connection-string", "--role-name", "memory_sync", "--database-name", "neondb"], { cwd: dir, capture: true }).out.trim().split("\n").pop() ?? "";
+    if (!/^postgres(ql)?:\/\//.test(conn)) fail("Couldn't get the connection string for the memory_sync login.");
+
+    step(3, total, "Installing the sync");
+    const sync = copyObsidianSync(dir);
+    if (!run("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: sync }).ok) fail(`npm install failed in ${sync}.`);
+    const envFile = path.join(sync, ".env");
+    fs.writeFileSync(envFile, `DATABASE_URL=${conn.replace("sslmode=require", "sslmode=verify-full")}\nVAULT_DIR=${vaultDir}\n`, { mode: 0o600 });
+    fs.chmodSync(envFile, 0o600);
+    ok(`Sync in ${sync}`);
+
+    step(4, total, "Running it once");
+    if (!runNode("sync.mjs", ["--dry-run"], sync).ok) fail("The preview failed. Fix the error above, then run this again.");
+    if (!runNode("sync.mjs", [], sync).ok) fail("The sync failed. Fix the error above, then run this again.");
+
+    step(5, total, "Running it every 5 minutes");
+    if (flags["no-schedule"]) console.log(dim(`  Skipped. Run it by hand with: node ${path.join(sync, "sync.mjs")}`));
+    else if (process.platform === "darwin") {
+      if (!run("sh", [path.join(sync, "install-macos.sh")], { cwd: sync, shell: false }).ok) fail("Couldn't schedule it.");
+    } else if (isWin) {
+      console.log(`  Create a Task Scheduler task that runs ${bold(`node "${path.join(sync, "sync.mjs")}"`)} every 5 minutes.`);
+    } else console.log(`  Add this cron entry: ${bold(`*/5 * * * * cd "${sync}" && node sync.mjs >> sync.log 2>&1`)}`);
+
+    console.log(`\n${green("✓")} ${bold("Obsidian sync is set up.")}`);
+    console.log(`  Notes   ${vaultDir}`);
+    console.log(`  Sync    ${sync} ${dim("(update with: ownmind update)")}`);
+  },
+
   async forget(args) {
     const id = Number(args[0]);
     if (!Number.isInteger(id) || id < 1) fail(`Which memory? e.g. ${bold("ownmind forget 42")}`);
@@ -714,6 +789,9 @@ ${bold("Set up")}
   ownmind status                     check the server and count your memories
   ownmind logout                     remove the saved key from this computer
 
+${bold("Obsidian")}
+  ownmind sync obsidian [vault]      two-way sync with an Obsidian vault, every 5 minutes  ${dim("[--vault --no-schedule]")}
+
 ${bold("Connect a tool")}
   ownmind connect [tool]             show the setup for a tool (key hidden)
   ownmind connect <tool> --copy      put the full setup on your clipboard
@@ -746,7 +824,7 @@ async function main() {
       copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" }, "password-stdin": { type: "boolean" },
       title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" }, also: { type: "string" },
       done: { type: "string" }, json: { type: "boolean" }, all: { type: "boolean" },
-      importance: { type: "string" }, limit: { type: "string" }, region: { type: "string" }, "org-id": { type: "string" },
+      importance: { type: "string" }, limit: { type: "string" }, region: { type: "string" }, vault: { type: "string" }, "no-schedule": { type: "boolean" }, "org-id": { type: "string" },
     },
   });
   if (flags.version) return console.log(VERSION);
