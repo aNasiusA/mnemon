@@ -1,4 +1,4 @@
--- Mnemon schema. Safe to run more than once.
+-- OwnMind schema. Safe to run more than once.
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- array_to_string is only STABLE; tags are plain text, so this wrapper is safe to mark IMMUTABLE.
@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS conflicts (
   resolution  text        CHECK (resolution IN ('keep_existing', 'use_newer', 'keep_both', 'merged'))
 );
 
--- v1.6: small server settings, e.g. the web UI password set with `mnemon ui password` (scrypt hash, never plain text).
+-- v1.6: small server settings, e.g. the web UI password set with `ownmind ui password` (scrypt hash, never plain text).
 CREATE TABLE IF NOT EXISTS settings (
   key        text PRIMARY KEY,
   value      text        NOT NULL,

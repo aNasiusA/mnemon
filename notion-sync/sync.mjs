@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Two-way sync between the Mnemon Postgres table and a Notion database.
+// Two-way sync between the OwnMind Postgres table and a Notion database.
 //
 //   database → Notion: new/changed memories become rows (pages); forgotten ones go to Notion's trash
 //   Notion → database: edited rows update their memory; new rows become memories; deleted rows are forgotten
 //
 // The database stays the source of truth for cloud tools. Each Notion row carries its memory id in
-// the "Mnemon ID" property. When both sides changed since the last sync, the Notion edit wins
+// the "OwnMind ID" property. When both sides changed since the last sync, the Notion edit wins
 // (it's the deliberate, manual one).
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +17,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const CATEGORIES = ["user", "preference", "feedback", "project", "reference", "fact"];
 const P = {          // Notion property names
   name: "Name", memory: "Memory", category: "Category", tags: "Tags",
-  importance: "Importance", source: "Source", id: "Mnemon ID", updated: "Updated",
+  importance: "Importance", source: "Source", id: "OwnMind ID", updated: "Updated",
 };
 const SCHEMA = {
   [P.memory]: { rich_text: {} },
@@ -122,19 +122,25 @@ export async function run({ db, notion, env, state, dry = false, log = console.l
   let dbId = env.NOTION_DATABASE_ID || state.databaseId;
   if (!dbId) {
     if (!env.NOTION_PARENT_PAGE_ID) throw new Error("Set NOTION_PARENT_PAGE_ID (or NOTION_DATABASE_ID) in .env");
-    if (dry) { log("[dry] would create the Mnemon database in Notion"); return stats; }
+    if (dry) { log("[dry] would create the OwnMind database in Notion"); return stats; }
     const created = await notion("POST", "/databases", {
       parent: { type: "page_id", page_id: env.NOTION_PARENT_PAGE_ID },
-      title: [{ type: "text", text: { content: "Mnemon" } }],
+      title: [{ type: "text", text: { content: "OwnMind" } }],
       properties: { [P.name]: { title: {} }, ...SCHEMA },
     });
     dbId = created.id;
-    log(`created the Mnemon database in Notion (${dbId})`);
+    log(`created the OwnMind database in Notion (${dbId})`);
   } else {
     const info = await notion("GET", `/databases/${dbId}`);
     const missing = Object.fromEntries(Object.entries(SCHEMA).filter(([k]) => !info.properties?.[k]));
     const titleProp = Object.entries(info.properties ?? {}).find(([, v]) => v.type === "title")?.[0];
     if (titleProp && titleProp !== P.name) missing[titleProp] = { name: P.name };
+    // Databases made before the rename have a "Mnemon ID" column: rename it so every row keeps its link.
+    if (info.properties?.["Mnemon ID"] && !info.properties?.[P.id]) {
+      delete missing[P.id];
+      if (dry) P.id = "Mnemon ID";
+      else missing["Mnemon ID"] = { name: P.id };
+    }
     if (Object.keys(missing).length && !dry) await notion("PATCH", `/databases/${dbId}`, { properties: missing });
   }
   state.databaseId = dbId;

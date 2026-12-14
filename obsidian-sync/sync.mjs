@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Two-way sync between the Mnemon Postgres table and an Obsidian folder of .md notes.
+// Two-way sync between the OwnMind Postgres table and an Obsidian folder of .md notes.
 //
 //   database → vault: new/changed memories are written as notes; forgotten ones go to Obsidian's .trash
 //   vault → database: edited notes update their memory; new notes become memories; deleted notes are forgotten
@@ -34,9 +34,12 @@ const FOLDERS = {
   project: "Projects", reference: "Reference", fact: "Facts",
 };
 const CATEGORY_OF_FOLDER = Object.fromEntries(Object.entries(FOLDERS).map(([c, f]) => [f.toLowerCase(), c]));
-const MARKER = "%% mnemon: everything below this line is generated, edits here are not saved %%";
+const MARKER = "%% ownmind: everything below this line is generated, edits here are not saved %%";
 // Markers written by older versions, still recognised so their generated lines are never saved as memory text.
-const OLD_MARKERS = ["%% ai-memory: everything below this line is generated, edits here are not saved %%"];
+const OLD_MARKERS = [
+  "%% mnemon: everything below this line is generated, edits here are not saved %%",
+  "%% ai-memory: everything below this line is generated, edits here are not saved %%",
+];
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
@@ -279,8 +282,8 @@ async function main() {
   const overview = path.join(VAULT_DIR, "_Overview.md");
   if (!fs.existsSync(overview) && !DRY) {
     writeFile(overview, [
-      "# Mnemon", "",
-      "Everything your AI tools remember about you, synced every 5 minutes with your Mnemon server.",
+      "# OwnMind", "",
+      "Everything your AI tools remember about you, synced every 5 minutes with your OwnMind server.",
       "Edit a note to correct a memory, delete it to make every tool forget it, or add a note in a folder to teach them something new.", "",
       ...Object.values(FOLDERS).map((f) => [
         `## ${f}`, "```dataview",

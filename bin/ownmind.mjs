@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Mnemon CLI: connect your AI tools to your Mnemon server and use your memory from the terminal.
-// No dependencies beyond Node 22+. Your URL and key live in ~/.config/mnemon/config.json (mode 600).
+// OwnMind CLI: connect your AI tools to your OwnMind server and use your memory from the terminal.
+// No dependencies beyond Node 22+. Your URL and key live in ~/.config/ownmind/config.json (mode 600).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,10 +9,13 @@ import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
 const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
-const CONFIG_DIR = process.env.MNEMON_CONFIG_DIR ??
-  path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "mnemon");
+const CONFIG_HOME = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+const CONFIG_DIR = process.env.OWNMIND_CONFIG_DIR ?? process.env.MNEMON_CONFIG_DIR ?? path.join(CONFIG_HOME, "ownmind");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
-const SOURCE = "mnemon-cli";
+// OwnMind used to be called Mnemon: a login saved under the old name is moved over on first use.
+const OLD_CONFIG_FILE = path.join(CONFIG_HOME, "mnemon", "config.json");
+const OLD_NAME = "mnemon";
+const SOURCE = "ownmind-cli";
 const CATEGORIES = ["user", "preference", "feedback", "project", "reference", "fact"];
 
 // ---------- output
@@ -36,11 +39,16 @@ function normalizeUrl(raw) {
 }
 
 function readConfig() {
-  if (process.env.MNEMON_URL && process.env.MNEMON_KEY)
-    return { url: normalizeUrl(process.env.MNEMON_URL).url, key: process.env.MNEMON_KEY, from: "environment" };
-  if (!fs.existsSync(CONFIG_FILE)) fail(`Not logged in yet. Run ${bold("mnemon login")} first.`);
+  const envUrl = process.env.OWNMIND_URL ?? process.env.MNEMON_URL;
+  const envKey = process.env.OWNMIND_KEY ?? process.env.MNEMON_KEY;
+  if (envUrl && envKey) return { url: normalizeUrl(envUrl).url, key: envKey, from: "environment" };
+  if (!fs.existsSync(CONFIG_FILE) && fs.existsSync(OLD_CONFIG_FILE)) {
+    writeConfig(JSON.parse(fs.readFileSync(OLD_CONFIG_FILE, "utf8")));
+    fs.rmSync(OLD_CONFIG_FILE);
+  }
+  if (!fs.existsSync(CONFIG_FILE)) fail(`Not logged in yet. Run ${bold("ownmind login")} first.`);
   const c = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
-  if (!c.url || !c.key) fail(`${CONFIG_FILE} is incomplete. Run ${bold("mnemon login")} again.`);
+  if (!c.url || !c.key) fail(`${CONFIG_FILE} is incomplete. Run ${bold("ownmind login")} again.`);
   return { ...c, from: CONFIG_FILE };
 }
 
@@ -71,7 +79,7 @@ async function rpc(cfg, method, params) {
   } catch (e) {
     fail(`Couldn't reach ${host(cfg.url)} (${e.cause?.code ?? e.name}). If the server was asleep, try again in a few seconds.`);
   }
-  if (res.status === 401) fail(`The server rejected your key. Run ${bold("mnemon login")} with the current key.`);
+  if (res.status === 401) fail(`The server rejected your key. Run ${bold("ownmind login")} with the current key.`);
   const body = await res.text();
   let msg;
   if ((res.headers.get("content-type") ?? "").includes("text/event-stream")) {
@@ -135,40 +143,40 @@ const CLIENTS = {
   vscode: {
     name: "VS Code (GitHub Copilot)",
     aliases: ["copilot", "code", "vs-code", "github-copilot"],
-    snippet: (u, k) => JSON.stringify({ mcpServers: { mnemon: { ...httpEntry(u, k), tools: ["*"] } } }, null, 2),
-    howto: "Add it to ~/.copilot/mcp-config.json (Command Palette → \"MCP: Open User Configuration\"), or run: mnemon add vscode",
+    snippet: (u, k) => JSON.stringify({ mcpServers: { ownmind: { ...httpEntry(u, k), tools: ["*"] } } }, null, 2),
+    howto: "Add it to ~/.copilot/mcp-config.json (Command Palette → \"MCP: Open User Configuration\"), or run: ownmind add vscode",
     file: () => (useLegacyVsCode() ? legacyVsCodeFile() : copilotFile()),
     merge: (cfg, u, k) => useLegacyVsCode()
-      ? { ...cfg, servers: { ...cfg.servers, mnemon: httpEntry(u, k) } }
-      : { ...cfg, mcpServers: { ...cfg.mcpServers, mnemon: { ...httpEntry(u, k), tools: ["*"] } } },
-    after: "In VS Code, open Copilot Chat in Agent mode: Mnemon's tools are in the tools menu. The Copilot CLI picks it up too.",
+      ? { ...cfg, servers: { ...cfg.servers, ownmind: httpEntry(u, k) } }
+      : { ...cfg, mcpServers: { ...cfg.mcpServers, ownmind: { ...httpEntry(u, k), tools: ["*"] } } },
+    after: "In VS Code, open Copilot Chat in Agent mode: OwnMind's tools are in the tools menu. The Copilot CLI picks it up too.",
   },
   cursor: {
     name: "Cursor",
     aliases: [],
-    snippet: (u, k) => JSON.stringify({ mcpServers: { mnemon: { url: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
-    howto: "Paste into ~/.cursor/mcp.json, or run: mnemon add cursor",
+    snippet: (u, k) => JSON.stringify({ mcpServers: { ownmind: { url: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
+    howto: "Paste into ~/.cursor/mcp.json, or run: ownmind add cursor",
     file: () => path.join(os.homedir(), ".cursor", "mcp.json"),
-    merge: (cfg, u, k) => ({ ...cfg, mcpServers: { ...cfg.mcpServers, mnemon: { url: u, headers: { Authorization: `Bearer ${k}` } } } }),
+    merge: (cfg, u, k) => ({ ...cfg, mcpServers: { ...cfg.mcpServers, ownmind: { url: u, headers: { Authorization: `Bearer ${k}` } } } }),
     after: "Restart Cursor, then check Settings → MCP.",
   },
   windsurf: {
     name: "Windsurf",
     aliases: [],
-    snippet: (u, k) => JSON.stringify({ mcpServers: { mnemon: { serverUrl: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
+    snippet: (u, k) => JSON.stringify({ mcpServers: { ownmind: { serverUrl: u, headers: { Authorization: `Bearer ${k}` } } } }, null, 2),
     howto: "Paste into ~/.codeium/windsurf/mcp_config.json",
   },
   "claude-code": {
     name: "Claude Code",
     aliases: ["claudecode", "cc"],
-    snippet: (u, k) => `claude mcp add --transport http --scope user mnemon ${u} --header "Authorization: Bearer ${k}"`,
-    howto: "Run it in a terminal, or run: mnemon add claude-code",
+    snippet: (u, k) => `claude mcp add --transport http --scope user ownmind ${u} --header "Authorization: Bearer ${k}"`,
+    howto: "Run it in a terminal, or run: ownmind add claude-code",
   },
   "claude-ai": {
     name: "claude.ai (web, desktop and mobile)",
     aliases: ["claude", "claude-desktop", "claudeai"],
     snippet: (u, k) => `${u}?key=${k}`,
-    howto: "Settings → Connectors → Add custom connector. Name it Mnemon, paste the URL, leave OAuth empty.",
+    howto: "Settings → Connectors → Add custom connector. Name it OwnMind, paste the URL, leave OAuth empty.",
   },
   other: {
     name: "Any other MCP client",
@@ -218,11 +226,14 @@ const readStdin = () => fs.readFileSync(0, "utf8").trim();
 
 function fromClaudeCode() {
   let out;
-  try { out = execFileSync("claude", ["mcp", "get", "mnemon"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
-  catch { fail("Couldn't read Mnemon from Claude Code (is it added there as \"mnemon\"?)."); }
+  for (const name of ["ownmind", OLD_NAME]) {
+    try { out = execFileSync("claude", ["mcp", "get", name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); break; }
+    catch {}
+  }
+  if (!out) fail("Couldn't read OwnMind from Claude Code (is it added there as \"ownmind\"?).");
   const url = out.match(/^\s*URL:\s*(\S+)/m)?.[1];
   const key = out.match(/Authorization:\s*Bearer\s+(\S+)/i)?.[1];
-  if (!url) fail("Claude Code has no URL for mnemon.");
+  if (!url) fail("Claude Code has no URL for ownmind.");
   const n = normalizeUrl(url);
   return { url: n.url, key: key ?? n.key };
 }
@@ -231,7 +242,7 @@ function fromClaudeCode() {
 function fromEnvLocal() {
   const dirs = [process.cwd(), path.dirname(path.dirname(fileURLToPath(import.meta.url)))];
   const dir = dirs.find((d) => fs.existsSync(path.join(d, ".env.local")));
-  if (!dir) fail("No .env.local here. Run this from your Mnemon folder.");
+  if (!dir) fail("No .env.local here. Run this from your OwnMind folder.");
   const line = fs.readFileSync(path.join(dir, ".env.local"), "utf8").split("\n").find((l) => l.startsWith("MEMORY_API_KEY="));
   const key = line?.slice("MEMORY_API_KEY=".length).trim().replace(/^["']|["']$/g, "");
   if (!key) fail(`No MEMORY_API_KEY in ${path.join(dir, ".env.local")}. Run: npm run keygen`);
@@ -260,7 +271,9 @@ const commands = {
   },
 
   async logout() {
-    if (fs.existsSync(CONFIG_FILE)) { fs.rmSync(CONFIG_FILE); ok("Logged out. Your saved key was removed from this computer."); }
+    const files = [CONFIG_FILE, OLD_CONFIG_FILE].filter((f) => fs.existsSync(f));
+    for (const f of files) fs.rmSync(f);
+    if (files.length) { ok("Logged out. Your saved key was removed from this computer."); }
     else console.log("Not logged in.");
   },
 
@@ -285,7 +298,7 @@ const commands = {
     }
     console.log();
     if (flags.copy) {
-      if (!args[0]) fail(`Say which tool to copy for, e.g. ${bold("mnemon connect vscode --copy")}`);
+      if (!args[0]) fail(`Say which tool to copy for, e.g. ${bold("ownmind connect vscode --copy")}`);
       if (!copy(CLIENTS[ids[0]].snippet(cfg.url, cfg.key))) fail("Couldn't reach the clipboard on this system.");
       ok(`Copied the ${CLIENTS[ids[0]].name} setup to your clipboard, ${bold("key included")}. Paste it; don't share it.`);
     } else if (!flags["show-key"]) {
@@ -294,36 +307,38 @@ const commands = {
   },
 
   async add(args) {
-    if (!args[0]) fail(`Say which tool: ${bold("mnemon add vscode")}, ${bold("cursor")} or ${bold("claude-code")}.`);
+    if (!args[0]) fail(`Say which tool: ${bold("ownmind add vscode")}, ${bold("cursor")} or ${bold("claude-code")}.`);
     const cfg = readConfig();
     const id = findClient(args[0]);
     if (id === "claude-code") {
-      spawnSync("claude", ["mcp", "remove", "mnemon", "-s", "user"], { stdio: "ignore" });
-      const r = spawnSync("claude", ["mcp", "add", "--transport", "http", "--scope", "user", "mnemon", cfg.url, "--header", `Authorization: Bearer ${cfg.key}`], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+      for (const name of ["ownmind", OLD_NAME]) spawnSync("claude", ["mcp", "remove", name, "-s", "user"], { stdio: "ignore" });
+      const r = spawnSync("claude", ["mcp", "add", "--transport", "http", "--scope", "user", "ownmind", cfg.url, "--header", `Authorization: Bearer ${cfg.key}`], { stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
       if (r.error) fail("Couldn't run the claude command. Is Claude Code installed?");
       if (r.status !== 0) fail(`claude mcp add failed: ${r.stderr.trim()}`);
-      return ok("Added Mnemon to Claude Code for all your projects.");
+      return ok("Added OwnMind to Claude Code for all your projects.");
     }
     const c = CLIENTS[id];
-    if (!c.merge) fail(`${c.name} can't be set up automatically yet. Use: mnemon connect ${id} --copy`);
+    if (!c.merge) fail(`${c.name} can't be set up automatically yet. Use: ownmind connect ${id} --copy`);
     const file = c.file();
     let current = {};
     if (fs.existsSync(file)) {
       const raw = fs.readFileSync(file, "utf8");
       try { current = raw.trim() ? JSON.parse(raw) : {}; }
-      catch { fail(`${file} has comments or isn't plain JSON, so I won't rewrite it. Use: mnemon connect ${id} --copy`); }
+      catch { fail(`${file} has comments or isn't plain JSON, so I won't rewrite it. Use: ownmind connect ${id} --copy`); }
       fs.copyFileSync(file, file + ".bak");
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(c.merge(current, cfg.url, cfg.key), null, 2) + "\n", { mode: 0o600 });
+    const next = c.merge(current, cfg.url, cfg.key);
+    for (const k of ["servers", "mcpServers"]) if (next[k]?.[OLD_NAME]) delete next[k][OLD_NAME]; // the entry from before the rename
+    fs.writeFileSync(file, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
     fs.chmodSync(file, 0o600); // it now holds your key: readable by you only, even if the file already existed
-    ok(`Added Mnemon to ${c.name}. ${dim(file)}`);
+    ok(`Added OwnMind to ${c.name}. ${dim(file)}`);
     console.log(`  ${c.after}`);
   },
 
   async recall(args, flags) {
     const query = args.join(" ").trim();
-    if (!query) fail(`What should I look for? e.g. ${bold('mnemon recall "coffee order"')}`);
+    if (!query) fail(`What should I look for? e.g. ${bold('ownmind recall "coffee order"')}`);
     const a = { query, limit: Number(flags.limit ?? 10) };
     if (flags.category) a.category = flags.category;
     console.log(pretty(await tool(readConfig(), "recall", a)));
@@ -331,7 +346,7 @@ const commands = {
 
   async remember(args, flags) {
     const content = args.join(" ").trim() || (!process.stdin.isTTY ? readStdin() : "");
-    if (!content) fail(`What should I remember? e.g. ${bold('mnemon remember "I prefer dark mode"')}`);
+    if (!content) fail(`What should I remember? e.g. ${bold('ownmind remember "I prefer dark mode"')}`);
     const title = flags.title ?? content.split(/\s+/).slice(0, 6).join(" ").replace(/[.,;:!?]+$/, "").slice(0, 60);
     const a = { content, title: title.length >= 2 ? title : "Note", source: SOURCE, category: flags.category ?? "fact", importance: Number(flags.importance ?? 3) };
     if (flags.tags) a.tags = String(flags.tags).split(",").map((t) => t.trim()).filter(Boolean);
@@ -354,7 +369,7 @@ const commands = {
 
   async forget(args) {
     const id = Number(args[0]);
-    if (!Number.isInteger(id) || id < 1) fail(`Which memory? e.g. ${bold("mnemon forget 42")}`);
+    if (!Number.isInteger(id) || id < 1) fail(`Which memory? e.g. ${bold("ownmind forget 42")}`);
     console.log(await tool(readConfig(), "forget", { id }));
   },
 
@@ -367,7 +382,7 @@ const commands = {
       return;
     }
     if (!["password", "passwd", "change-password"].includes(args[0]))
-      fail(`Unknown command "ui ${args[0]}". Try ${bold("mnemon ui")} or ${bold("mnemon ui password")}.`);
+      fail(`Unknown command "ui ${args[0]}". Try ${bold("ownmind ui")} or ${bold("ownmind ui password")}.`);
 
     const noTty = "Pipe the password in with --password-stdin instead.";
     let pw;
@@ -393,43 +408,43 @@ const commands = {
     const isJson = (res.headers.get("content-type") ?? "").includes("application/json");
     const body = isJson ? await res.json().catch(() => ({})) : {};
     if (!isJson && (res.status === 401 || res.status === 404))   // an older server: no such endpoint
-      fail(`Your server doesn't support this yet. In your Mnemon folder run: git pull, npm run setup-db, npm run deploy`);
+      fail(`Your server doesn't support this yet. In your OwnMind folder run: git pull, npm run setup-db, npm run deploy`);
     if (!isJson) fail(`Server error (HTTP ${res.status}). If the server was asleep, try again in a few seconds.`);
-    if (res.status === 401) fail(`The server rejected your key. Run ${bold("mnemon login")} with the current key.`);
+    if (res.status === 401) fail(`The server rejected your key. Run ${bold("ownmind login")} with the current key.`);
     if (!res.ok) fail(body.error ?? `Server error (HTTP ${res.status}).`);
     ok("Web UI password changed. Anyone signed in has to sign in again.");
     console.log(dim("  From now on this password is used instead of UI_PASSWORD in .env.local."));
   },
 };
 
-const HELP = `${bold("mnemon")} ${dim(`v${VERSION}`)}  one long-term memory for all your AI tools
+const HELP = `${bold("ownmind")} ${dim(`v${VERSION}`)}  one long-term memory for all your AI tools
 
 ${bold("Set up")}
-  mnemon login                      save your server URL and key (asks for them)
-  mnemon login --from-claude-code   reuse the Mnemon setup already in Claude Code
-  mnemon login --from-env-local     use your own deployment's key (run in your Mnemon folder)
-  mnemon status                     check the server and count your memories
-  mnemon logout                     remove the saved key from this computer
+  ownmind login                      save your server URL and key (asks for them)
+  ownmind login --from-claude-code   reuse the OwnMind setup already in Claude Code
+  ownmind login --from-env-local     use your own deployment's key (run in your OwnMind folder)
+  ownmind status                     check the server and count your memories
+  ownmind logout                     remove the saved key from this computer
 
 ${bold("Connect a tool")}
-  mnemon connect [tool]             show the setup for a tool (key hidden)
-  mnemon connect <tool> --copy      put the full setup on your clipboard
-  mnemon add <tool>                 install Mnemon into the tool directly
+  ownmind connect [tool]             show the setup for a tool (key hidden)
+  ownmind connect <tool> --copy      put the full setup on your clipboard
+  ownmind add <tool>                 install OwnMind into the tool directly
   ${dim("tools: vscode (copilot), cursor, windsurf, claude-code, claude-ai, other")}
 
 ${bold("Use your memory")}
-  mnemon recall <query>             search, e.g. mnemon recall "coffee order"
-  mnemon remember <text>            save a fact  ${dim("[--title --category --tags a,b --importance 1-5]")}
-  mnemon list                       newest memories  ${dim("[--category --tag --limit]")}
-  mnemon profile [context]          what every AI loads at the start of a chat
-                                    ${dim('e.g. mnemon profile "fixing a Hono route"')}
-  mnemon forget <id>                archive a memory (it can be restored)
+  ownmind recall <query>             search, e.g. ownmind recall "coffee order"
+  ownmind remember <text>            save a fact  ${dim("[--title --category --tags a,b --importance 1-5]")}
+  ownmind list                       newest memories  ${dim("[--category --tag --limit]")}
+  ownmind profile [context]          what every AI loads at the start of a chat
+                                     ${dim('e.g. ownmind profile "fixing a Hono route"')}
+  ownmind forget <id>                archive a memory (it can be restored)
 
 ${bold("Web UI")}
-  mnemon ui                         open the web UI in your browser
-  mnemon ui password                change the web UI password  ${dim("[--password-stdin]")}
+  ownmind ui                         open the web UI in your browser
+  ownmind ui password                change the web UI password  ${dim("[--password-stdin]")}
 
-${dim("MNEMON_URL and MNEMON_KEY override the saved login.")}`;
+${dim("OWNMIND_URL and OWNMIND_KEY override the saved login.")}`;
 
 async function main() {
   const { values: flags, positionals } = parseArgs({
@@ -447,7 +462,7 @@ async function main() {
   const [cmd, ...args] = positionals;
   if (!cmd || flags.help || cmd === "help") return console.log(HELP);
   const run = commands[cmd];
-  if (!run) fail(`Unknown command "${cmd}". Run ${bold("mnemon help")}.`);
+  if (!run) fail(`Unknown command "${cmd}". Run ${bold("ownmind help")}.`);
   await run(args, flags);
 }
 

@@ -11,12 +11,12 @@ import {
 } from "./views.ts";
 
 const COLS = "id, title, content, category, tags, source, importance, provenance, created_at, updated_at, archived_at, archive_reason";
-const COOKIE = "mnemon_ui";
+const COOKIE = "ownmind_ui";
 const HOUR = 3600;
 
 type Env = { Variables: { nonce: string } };
 
-// ---- the password: one set with `mnemon ui password` (stored hashed in the settings table) wins over UI_PASSWORD.
+// ---- the password: one set with `ownmind ui password` (stored hashed in the settings table) wins over UI_PASSWORD.
 type Secret = { kind: "hash" | "env"; value: string };
 const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 const same = (a: string, b: string) => {
@@ -37,7 +37,7 @@ async function checkPassword(pw: string, secret: Secret) {
 
 // ---- sessions: a signed expiry time in an HttpOnly cookie. Changing the password or the API key signs everyone out.
 const keyFor = (secret: Secret) =>
-  createHash("sha256").update(`mnemon-ui\0${secret.value}\0${process.env.MEMORY_API_KEY ?? ""}`).digest();
+  createHash("sha256").update(`ownmind-ui\0${secret.value}\0${process.env.MEMORY_API_KEY ?? ""}`).digest();
 const sign = (key: Buffer, exp: number) => createHmac("sha256", key).update(String(exp)).digest("base64url");
 
 function sessionOk(c: Context, secret: Secret | null): boolean {
@@ -78,7 +78,7 @@ export function createUi(pool: Pool, opts: { authorized: (req: Request) => boole
     c.header("Cache-Control", "no-store");
   });
 
-  // ---- `mnemon ui password`: set a new web UI password with the API key. Signs everyone out.
+  // ---- `ownmind ui password`: set a new web UI password with the API key. Signs everyone out.
   ui.post("/api/password", async (c) => {
     if (!opts.authorized(c.req.raw)) return c.json({ error: "Unauthorized" }, 401);
     const body = (await c.req.json().catch(() => ({}))) as { password?: unknown };
@@ -90,7 +90,7 @@ export function createUi(pool: Pool, opts: { authorized: (req: Request) => boole
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [await hashPassword(pw)]);
     } catch (e) {
       if ((e as { code?: string }).code === "42P01")
-        return c.json({ error: "Your database needs an upgrade first: run npm run setup-db in your Mnemon folder." }, 409);
+        return c.json({ error: "Your database needs an upgrade first: run npm run setup-db in your OwnMind folder." }, 409);
       throw e;
     }
     return c.json({ ok: true });
