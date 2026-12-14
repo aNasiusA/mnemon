@@ -1,6 +1,7 @@
 // Tiny .env.local reader shared by the scripts (no dependency on dotenv).
 import fs from "node:fs";
-export const ENV_FILE = new URL("../.env.local", import.meta.url).pathname;
+import { fileURLToPath } from "node:url";
+export const ENV_FILE = fileURLToPath(new URL("../.env.local", import.meta.url));
 export function readEnv() {
   if (!fs.existsSync(ENV_FILE)) {
     console.error("No .env.local yet. Run `neon link` first (see README, step 2).");

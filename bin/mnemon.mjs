@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
 
 const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const CONFIG_DIR = process.env.MNEMON_CONFIG_DIR ??
@@ -216,7 +217,7 @@ function fromClaudeCode() {
 
 // Your own deployment: the key from .env.local (this folder, else the repo the CLI runs from) and the URL from Neon.
 function fromEnvLocal() {
-  const dirs = [process.cwd(), path.dirname(path.dirname(new URL(import.meta.url).pathname))];
+  const dirs = [process.cwd(), path.dirname(path.dirname(fileURLToPath(import.meta.url)))];
   const dir = dirs.find((d) => fs.existsSync(path.join(d, ".env.local")));
   if (!dir) fail("No .env.local here. Run this from your Mnemon folder.");
   const line = fs.readFileSync(path.join(dir, ".env.local"), "utf8").split("\n").find((l) => l.startsWith("MEMORY_API_KEY="));

@@ -9,11 +9,12 @@
 // sync, the Obsidian edit wins (it's the deliberate, manual one).
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import pg from "pg";
 import YAML from "yaml";
 
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 if (!fs.existsSync(path.join(HERE, ".env"))) {
   console.error(`Missing ${path.join(HERE, ".env")}. Copy .env.example to .env and fill it in.`);
   process.exit(1);
