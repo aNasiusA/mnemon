@@ -23,6 +23,7 @@ Claude remembers some things. ChatGPT remembers other things. Gemini, Cursor and
 - **Tools that use it on their own.** The server tells connected AIs to load your profile at the start of a chat, check memory before answering anything about you, and save new facts without being asked.
 - **Your data, your database.** Memories live in a Postgres table you own. Nothing is sent to any AI company by the server itself: search runs inside Postgres.
 - **Free and serverless.** Runs on Neon's free plan, scales to zero when idle and wakes on the next request. No servers to babysit.
+- **A web UI.** Browse, search and edit memories, restore archived ones, and settle conflicts between what you said and what an AI guessed, at `/app` on your server.
 - **Readable and fixable.** Optional two-way sync with Obsidian or Notion: every memory is a note or a database row. Edit it and every AI sees the correction. Delete it and they all forget.
 - **Safe by default.** One secret key guards the server, "forget" archives instead of destroying, and the Obsidian and Notion syncs use a database login that can't delete anything.
 
@@ -78,6 +79,12 @@ npm run keygen
 ```
 
 This adds a random `MEMORY_API_KEY` to `.env.local`. Every AI tool sends it to prove it's you. Never commit or share it.
+
+Want the [web UI](#web-ui)? Add a password of 12 or more characters to `.env.local` too:
+
+```
+UI_PASSWORD=pick-a-long-password-here
+```
 
 ### 5. Deploy
 
@@ -152,9 +159,9 @@ Then paste the lists into a chat with any connected AI and ask it to save them w
 |---|---|
 | `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat. |
 | `recall` | Searches memories (full-text + fuzzy, so small typos still match). Optional category and tag filters. |
-| `remember` | Saves one fact with a short title, category, tags, importance (1-5) and the name of the tool saving it. Warns about near-duplicates. |
+| `remember` | Saves one fact with a short title, category, tags, importance (1-5), the name of the tool saving it, and whether you said it (`stated`) or the AI worked it out (`inferred`). Warns about near-duplicates. |
 | `update_memory` | Changes an existing memory by id. |
-| `forget` | Archives a memory. Every tool stops seeing it, but it can be restored. |
+| `forget` | Archives a memory and records why. Every tool stops seeing it, but it can be restored. |
 | `list_memories` | Browses memories by category or tag, for reviews and clean-ups. |
 
 Memory categories: `user` (who you are), `preference` (how you like things), `feedback` (corrections on how an AI should work with you), `project` (ongoing work and goals), `reference` (links, accounts, where things live) and `fact` (anything else).
@@ -177,6 +184,21 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 | `mnemon logout` | Removes the saved key from this computer. |
 
 Tools for `connect`: `vscode` (or `copilot`), `cursor`, `windsurf`, `claude-code`, `claude-ai` and `other`. Set `MNEMON_URL` and `MNEMON_KEY` to override the saved login, for example in scripts.
+
+## Web UI
+
+Your server has a small web app at `/app` (for example `https://<your-function-host>/app`; `npm run connect-info` prints the host). It is off until you set `UI_PASSWORD` in `.env.local` and run `npm run deploy`.
+
+| Screen | What you can do |
+|---|---|
+| **All memories** | Search, filter by category, stated or inferred, source and importance, and sort. Press `/` to jump to search. |
+| **Memory** | Edit the title, text, category, tags, importance, and whether you said it or an AI inferred it. Archive it. |
+| **Review** | Settle conflicts: keep the first memory, use the newer one, keep both, or edit them into one. The one you don't keep is archived. |
+| **Archive** | See why each memory was archived and restore it. |
+
+The web UI has its own password, separate from the API key your AI tools use. Sessions last 12 hours, or 30 days if you tick "Keep me signed in". Changing `UI_PASSWORD` or rotating the API key signs everyone out.
+
+Every memory has a provenance: `stated` (you said it) or `inferred` (an AI worked it out). When you upgrade, `npm run setup-db` marks existing feedback, preferences and importance-5 memories as stated and the rest as inferred. Fix any that are wrong in the web UI.
 
 ## Obsidian sync (optional)
 
@@ -292,6 +314,7 @@ What it can't do is match meaning without shared words: "what do I drink in the 
 - **Rotate the key** if it leaks, for example on a screen recording. See [Rotating your key](#rotating-your-key).
 - **Never store secrets.** The server tells AIs not to save passwords or API keys, but they can make mistakes, so review your memories now and then (Obsidian or Notion makes this easy).
 - **Nothing is destroyed by tools:** `forget` archives. To permanently delete archived memories, run `DELETE FROM memories WHERE archived_at IS NOT NULL;` yourself.
+- **The web UI** uses its own password (`UI_PASSWORD`, 12+ characters) and an HttpOnly, signed session cookie. Its forms only accept requests from your own server, and its pages can't be framed or cached.
 - **Least privilege:** the Obsidian and Notion syncs' database login can't delete rows or read other tables. The Notion integration only sees the pages you share with it.
 
 ### Rotating your key
@@ -336,7 +359,6 @@ npm run deploy
 
 - OAuth sign-in, so clients like claude.ai don't need the key in the URL
 - Optional semantic search with pgvector
-- A small web page for browsing and editing memories without Obsidian or Notion
 
 Contributions welcome. Open an issue or a pull request.
 
