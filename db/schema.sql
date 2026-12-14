@@ -42,6 +42,34 @@ BEGIN
   END IF;
 END $$;
 
+-- v1.6: provenance (did the user say it, or did an AI work it out?) and why a memory was archived.
+-- The first run backfills provenance: feedback, preferences and importance-5 memories become stated.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_name = 'memories' AND column_name = 'provenance') THEN
+    ALTER TABLE memories ADD COLUMN provenance text NOT NULL DEFAULT 'inferred'
+      CHECK (provenance IN ('stated', 'inferred'));
+    UPDATE memories SET provenance = 'stated'
+     WHERE category IN ('feedback', 'preference') OR importance = 5;
+  END IF;
+END $$;
+ALTER TABLE memories ADD COLUMN IF NOT EXISTS archive_reason text;
+
+-- v1.6: conflicts between two memories, settled in the web UI's Review screen (or automatically).
+CREATE TABLE IF NOT EXISTS conflicts (
+  id          bigserial PRIMARY KEY,
+  existing_id bigint      NOT NULL REFERENCES memories (id),   -- the memory that was there first
+  newer_id    bigint      NOT NULL REFERENCES memories (id),   -- the one that contradicts it
+  reason      text,                                            -- why it needs a person, e.g. "preferences always come to you"
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  resolved_at timestamptz,
+  resolved_by text        CHECK (resolved_by IN ('you', 'auto')),
+  resolution  text        CHECK (resolution IN ('keep_existing', 'use_newer', 'keep_both', 'merged'))
+);
+
+CREATE INDEX IF NOT EXISTS conflicts_open_idx ON conflicts (created_at) WHERE resolved_at IS NULL;
+
 CREATE INDEX IF NOT EXISTS memories_search_idx ON memories USING gin (search);
 CREATE INDEX IF NOT EXISTS memories_trgm_idx   ON memories USING gin (content gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS memories_tags_idx   ON memories USING gin (tags);

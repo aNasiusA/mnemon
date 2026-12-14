@@ -136,17 +136,19 @@ function createServer() {
         tags: z.array(z.string().max(40)).max(10).default([]).describe("Short lowercase topic tags, e.g. ['work','design']."),
         importance: z.number().int().min(1).max(5).default(3).describe("5 = core to who they are; 1 = trivia."),
         source: z.string().max(40).describe("Which AI tool is saving this, e.g. 'claude-code'."),
+        provenance: z.enum(["stated", "inferred"]).default("inferred")
+          .describe("stated = the user said it directly; inferred = you worked it out from context."),
       },
     },
-    async ({ title, content, category, tags, importance, source }) => {
+    async ({ title, content, category, tags, importance, source, provenance }) => {
       const similar = await search(content, { limit: 3 });
       const exact = similar.find((s) => s.content.trim().toLowerCase() === content.trim().toLowerCase());
       if (exact) return text(`Already remembered as #${exact.id}. Nothing saved.`);
 
       const { rows } = await pool.query<Row>(
-        `INSERT INTO memories (content, category, tags, importance, source, title)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${COLS}`,
-        [content.trim(), category, tags.map((t) => t.toLowerCase().trim()), importance, source, title.trim()],
+        `INSERT INTO memories (content, category, tags, importance, source, title, provenance)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLS}`,
+        [content.trim(), category, tags.map((t) => t.toLowerCase().trim()), importance, source, title.trim(), provenance],
       );
       let out = `Saved:\n${fmt(rows[0])}`;
       if (similar.length)
@@ -168,10 +170,12 @@ function createServer() {
         tags: z.array(z.string().max(40)).max(10).optional(),
         importance: z.number().int().min(1).max(5).optional(),
         source: z.string().max(40).optional().describe("The tool making the change."),
+        provenance: z.enum(["stated", "inferred"]).optional()
+          .describe("stated = the user said it directly; inferred = you worked it out from context."),
       },
       annotations: { idempotentHint: true },
     },
-    async ({ id, title, content, category, tags, importance, source }) => {
+    async ({ id, title, content, category, tags, importance, source, provenance }) => {
       const { rows } = await pool.query<Row>(
         `UPDATE memories SET
            content    = COALESCE($2, content),
@@ -180,9 +184,10 @@ function createServer() {
            importance = COALESCE($5, importance),
            source     = COALESCE($6, source),
            title      = COALESCE($7, title),
+           provenance = COALESCE($8, provenance),
            updated_at = now()
          WHERE id = $1 AND archived_at IS NULL RETURNING ${COLS}`,
-        [id, content?.trim() ?? null, category ?? null, tags?.map((t) => t.toLowerCase().trim()) ?? null, importance ?? null, source ?? null, title?.trim() ?? null],
+        [id, content?.trim() ?? null, category ?? null, tags?.map((t) => t.toLowerCase().trim()) ?? null, importance ?? null, source ?? null, title?.trim() ?? null, provenance ?? null],
       );
       return text(rows[0] ? `Updated:\n${fmt(rows[0])}` : `No active memory #${id}.`);
     },
@@ -196,10 +201,10 @@ function createServer() {
       inputSchema: { id: z.number().int().positive(), reason: z.string().max(200).optional() },
       annotations: { destructiveHint: true, idempotentHint: true },
     },
-    async ({ id }) => {
+    async ({ id, reason }) => {
       const { rowCount } = await pool.query(
-        `UPDATE memories SET archived_at = now() WHERE id = $1 AND archived_at IS NULL`,
-        [id],
+        `UPDATE memories SET archived_at = now(), archive_reason = $2 WHERE id = $1 AND archived_at IS NULL`,
+        [id, reason?.trim() || "Forgotten by an AI tool."],
       );
       return text(rowCount ? `Forgot #${id}.` : `No active memory #${id}.`);
     },
