@@ -157,7 +157,7 @@ Then paste the lists into a chat with any connected AI and ask it to save them w
 
 | Tool | What it does |
 |---|---|
-| `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat. |
+| `get_profile` | Loads who you are, your preferences and standing rules for how to work with you. Called at the start of each chat, with a one-line `context` of what the chat is about. To save tokens it sends your rules and core facts in full, memories that match the context in full, and everything else as titles only. |
 | `recall` | Searches memories (full-text + fuzzy, so small typos still match). Optional category and tag filters. |
 | `remember` | Saves one fact with a short title, category, tags, importance (1-5), the name of the tool saving it, and whether you said it (`stated`) or the AI worked it out (`inferred`). Warns about near-duplicates. |
 | `update_memory` | Changes an existing memory by id. |
@@ -179,7 +179,7 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 | `mnemon recall <query>` | Searches your memory. |
 | `mnemon remember <text>` | Saves a fact. Options: `--title`, `--category`, `--tags a,b`, `--importance 1-5`. |
 | `mnemon list` | Shows the newest memories. Options: `--category`, `--tag`, `--limit`. |
-| `mnemon profile` | Shows what every AI loads at the start of a chat. |
+| `mnemon profile [context]` | Shows what every AI loads at the start of a chat, e.g. `mnemon profile "fixing a Hono route"`. |
 | `mnemon forget <id>` | Archives a memory. |
 | `mnemon ui` | Opens the [web UI](#web-ui) in your browser. |
 | `mnemon ui password` | Changes the web UI password (typed hidden, twice). `--password-stdin` reads it from a pipe instead. |

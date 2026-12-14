@@ -347,7 +347,9 @@ const commands = {
   },
 
   async profile(args, flags) {
-    console.log(pretty(await tool(readConfig(), "get_profile", { limit: Number(flags.limit ?? 60) })));
+    const a = { limit: Number(flags.limit ?? 60) };
+    if (args.length) a.context = args.join(" ");
+    console.log(pretty(await tool(readConfig(), "get_profile", a)));
   },
 
   async forget(args) {
@@ -419,7 +421,8 @@ ${bold("Use your memory")}
   mnemon recall <query>             search, e.g. mnemon recall "coffee order"
   mnemon remember <text>            save a fact  ${dim("[--title --category --tags a,b --importance 1-5]")}
   mnemon list                       newest memories  ${dim("[--category --tag --limit]")}
-  mnemon profile                    what every AI loads at the start of a chat
+  mnemon profile [context]          what every AI loads at the start of a chat
+                                    ${dim('e.g. mnemon profile "fixing a Hono route"')}
   mnemon forget <id>                archive a memory (it can be restored)
 
 ${bold("Web UI")}
