@@ -611,6 +611,12 @@ const commands = {
     console.log(pretty(await tool(readConfig(), "get_profile", a)));
   },
 
+  async get(args) {
+    const ids = args.flatMap((a) => a.split(/[,\s]+/)).map((a) => Number(a.replace(/^#/, ""))).filter(Boolean);
+    if (!ids.length || ids.some((id) => !Number.isInteger(id) || id < 1)) fail(`Which memories? e.g. ${bold("ownmind get 42 57")}`);
+    console.log(pretty(await tool(readConfig(), "get_memory", { ids })));
+  },
+
   async forget(args) {
     const id = Number(args[0]);
     if (!Number.isInteger(id) || id < 1) fail(`Which memory? e.g. ${bold("ownmind forget 42")}`);
@@ -662,6 +668,7 @@ ${bold("Connect a tool")}
 
 ${bold("Use your memory")}
   ownmind recall <query>             search, e.g. ownmind recall "coffee order"
+  ownmind get <id...>                read memories in full, e.g. ownmind get 42 57
   ownmind remember <text>            save a fact  ${dim("[--title --category --tags a,b --importance 1-5]")}
   ownmind list                       newest memories  ${dim("[--category --tag --limit]")}
   ownmind profile [context]          what every AI loads at the start of a chat

@@ -22,8 +22,19 @@ type Row = {
 const fmt = (r: Row) =>
   `#${r.id}${r.title ? ` "${r.title}"` : ""} [${r.category}${r.tags.length ? ` · ${r.tags.join(", ")}` : ""}] (imp ${r.importance}, from ${r.source}, ${r.updated_at.toISOString().slice(0, 10)})\n${r.content}`;
 
+// A pointer: enough to tell whether a memory matters, not the memory itself. get_memory has the full text.
+const SNIPPET = 110;
+const snippet = (s: string) => {
+  const flat = s.replace(/\s+/g, " ").trim();
+  return flat.length <= SNIPPET ? flat : flat.slice(0, SNIPPET).replace(/\s+\S*$/, "") + "…";
+};
+const pointer = (r: Row) =>
+  `#${r.id} ${r.title ?? ""} [${r.category}, ${r.updated_at.toISOString().slice(0, 10)}]: ${snippet(r.content)}`;
+
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const list = (rows: Row[], empty: string) => text(rows.length ? rows.map(fmt).join("\n\n") : empty);
+const pointers = (rows: Row[], empty: string) =>
+  text(rows.length ? rows.map(pointer).join("\n") + "\n\nCall get_memory with the ids you need to read them in full." : empty);
 
 // Full-text search first; fall back to fuzzy (trigram) matching so typos and partial words still hit.
 async function search(query: string, opts: { category?: string; tags?: string[]; limit: number }) {
@@ -125,6 +136,7 @@ function createServer() {
       instructions:
         "This is the user's central, long-term memory shared across all of their AI tools. " +
         "At the start of a conversation call get_profile, with a one-line context of what the chat is about. Before answering anything personal or project-specific, call recall. " +
+        "recall returns short pointers; read only the ones you need with get_memory. " +
         "When you learn a durable fact, preference or correction about the user, call remember (search first to avoid duplicates; use update_memory to change an existing one). " +
         "Always set `source` to the name of the tool you are (e.g. 'claude-code', 'claude.ai', 'cursor', 'gemini'). " +
         "Never store passwords, API keys or other secrets.",
@@ -156,7 +168,8 @@ function createServer() {
       title: "Recall memories",
       description:
         "Search the user's long-term memory. Call this BEFORE answering anything about the user, their work, projects, people, finances, plans or past decisions, instead of guessing or asking them to repeat themselves. " +
-        "Use short keyword queries (e.g. 'coffee order', 'thesis deadline'); try 2-3 phrasings if the first finds nothing.",
+        "Use short keyword queries (e.g. 'coffee order', 'thesis deadline'); try 2-3 phrasings if the first finds nothing. " +
+        "Returns one-line pointers (id, title, start of the text); call get_memory for the ones that matter.",
       inputSchema: {
         query: z.string().min(1).describe("What to look for."),
         category: z.enum(CATEGORIES).optional().describe("Only this category."),
@@ -166,7 +179,25 @@ function createServer() {
       annotations: { readOnlyHint: true },
     },
     async ({ query, category, tags, limit }) =>
-      list(await search(query, { category, tags, limit }), `Nothing found for "${query}".`),
+      pointers(await search(query, { category, tags, limit }), `Nothing found for "${query}".`),
+  );
+
+  server.registerTool(
+    "get_memory",
+    {
+      title: "Read memories",
+      description: "Read memories in full by id, e.g. the ones recall or get_profile pointed to.",
+      inputSchema: { ids: z.array(z.number().int().positive()).min(1).max(20) },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ ids }) => {
+      const { rows } = await pool.query<Row>(
+        `SELECT ${COLS} FROM memories WHERE archived_at IS NULL AND id = ANY($1::bigint[]) ORDER BY array_position($1::bigint[], id)`,
+        [ids],
+      );
+      const missing = ids.filter((id) => !rows.some((r) => Number(r.id) === id));
+      return text(rows.map(fmt).join("\n\n") + (missing.length ? `\n\nNo active memory #${missing.join(", #")}.` : ""));
+    },
   );
 
   server.registerTool(
@@ -203,7 +234,7 @@ function createServer() {
       );
       let out = `Saved:\n${fmt(rows[0])}`;
       if (similar.length)
-        out += `\n\nSimilar memories that may overlap (consider update_memory or forget):\n\n${similar.map(fmt).join("\n\n")}`;
+        out += `\n\nSimilar memories that may overlap (read with get_memory, then consider update_memory or forget):\n${similar.map(pointer).join("\n")}`;
       return text(out);
     },
   );
