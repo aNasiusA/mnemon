@@ -1,0 +1,325 @@
+// The web UI at /app: browse, search, edit, archive and restore memories, and settle conflicts.
+// It has its own password (UI_PASSWORD), separate from the API key the AI tools use.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Hono, type Context } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import type { Pool } from "pg";
+import {
+  CATEGORIES, archiveView, editorView, loginView, memoriesView, notFoundView, reviewView,
+  type Conflict, type Counts, type ListFilters, type Memory, type Settled,
+} from "./views.ts";
+
+const COLS = "id, title, content, category, tags, source, importance, provenance, created_at, updated_at, archived_at, archive_reason";
+const COOKIE = "mnemon_ui";
+const HOUR = 3600;
+
+type Env = { Variables: { nonce: string } };
+
+// ---- sessions: a signed expiry time in an HttpOnly cookie. Changing UI_PASSWORD or the API key signs everyone out.
+function uiKey(): Buffer | null {
+  const pw = process.env.UI_PASSWORD;
+  if (!pw || pw.length < 12) return null;
+  return createHash("sha256").update(`mnemon-ui\0${pw}\0${process.env.MEMORY_API_KEY ?? ""}`).digest();
+}
+const sign = (key: Buffer, exp: number) => createHmac("sha256", key).update(String(exp)).digest("base64url");
+const same = (a: string, b: string) => {
+  const x = createHash("sha256").update(a).digest(), y = createHash("sha256").update(b).digest();
+  return timingSafeEqual(x, y);
+};
+
+function signedIn(c: Context): boolean {
+  const key = uiKey();
+  const [exp, sig] = (getCookie(c, COOKIE) ?? "").split(".");
+  if (!key || !exp || !sig || Number(exp) < Date.now() / 1000) return false;
+  return same(sig, sign(key, Number(exp)));
+}
+
+const isHttps = (c: Context) => (c.req.header("x-forwarded-proto") ?? new URL(c.req.url).protocol.replace(":", "")) === "https";
+const safeNext = (p: unknown) => (typeof p === "string" && p.startsWith("/app/") && !p.startsWith("//") ? p : "/app/memories");
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+export function createUi(pool: Pool) {
+  const ui = new Hono<Env>();
+
+  // Headers for every UI page: no framing, no caching, scripts only with this request's nonce.
+  ui.use("*", async (c, next) => {
+    const nonce = randomBytes(16).toString("base64");
+    c.set("nonce", nonce);
+    await next();
+    c.header("Content-Security-Policy",
+      `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; ` +
+      `font-src https://fonts.gstatic.com; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`);
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "same-origin");
+    c.header("Cache-Control", "no-store");
+  });
+
+  // Forms only from this site (cookies are SameSite=Lax too).
+  ui.use("*", async (c, next) => {
+    if (c.req.method === "POST") {
+      const origin = c.req.header("origin");
+      const host = c.req.header("x-forwarded-host") ?? c.req.header("host");
+      if (origin && host && new URL(origin).host !== host) return c.text("Forbidden", 403);
+    }
+    await next();
+  });
+
+  // ---- sign in and out
+  ui.get("/login", (c) => {
+    if (signedIn(c)) return c.redirect("/app/memories");
+    return c.html(loginView(c.get("nonce"), { off: !uiKey(), next: c.req.query("next") }));
+  });
+
+  ui.post("/login", async (c) => {
+    const key = uiKey();
+    const body = await c.req.parseBody();
+    if (!key) return c.html(loginView(c.get("nonce"), { off: true }), 503);
+    if (!same(str(body.password), process.env.UI_PASSWORD!)) {
+      await new Promise((r) => setTimeout(r, 600));   // slow down guessing
+      return c.html(loginView(c.get("nonce"), { error: "That password isn't right.", next: str(body.next) }), 401);
+    }
+    const remember = body.remember === "1";
+    const exp = Math.floor(Date.now() / 1000) + (remember ? 30 * 24 * HOUR : 12 * HOUR);
+    setCookie(c, COOKIE, `${exp}.${sign(key, exp)}`, {
+      path: "/app", httpOnly: true, sameSite: "Lax", secure: isHttps(c),
+      ...(remember ? { maxAge: 30 * 24 * HOUR } : {}),
+    });
+    return c.redirect(safeNext(body.next), 303);
+  });
+
+  ui.post("/logout", (c) => {
+    deleteCookie(c, COOKIE, { path: "/app" });
+    return c.redirect("/app/login", 303);
+  });
+
+  // Everything below needs a session.
+  ui.use("*", async (c, next) => {
+    if (signedIn(c)) return next();
+    if (c.req.method === "GET") return c.redirect(`/app/login?next=${encodeURIComponent(new URL(c.req.url).pathname)}`);
+    return c.text("Signed out. Sign in again.", 401);
+  });
+
+  // ---- shared data
+  async function counts(): Promise<Counts> {
+    const { rows } = await pool.query(`
+      SELECT (SELECT count(*)::int FROM memories WHERE archived_at IS NULL)     AS total,
+             (SELECT count(*)::int FROM memories WHERE archived_at IS NOT NULL) AS archived,
+             (SELECT count(*)::int FROM conflicts c
+                JOIN memories a ON a.id = c.existing_id AND a.archived_at IS NULL
+                JOIN memories b ON b.id = c.newer_id    AND b.archived_at IS NULL
+               WHERE c.resolved_at IS NULL)                                     AS open,
+             (SELECT coalesce(json_object_agg(category, n), '{}'::json)
+                FROM (SELECT category, count(*)::int AS n FROM memories
+                       WHERE archived_at IS NULL GROUP BY category) x)          AS by_category`);
+    const r = rows[0];
+    return { total: r.total, archived: r.archived, open: r.open, byCategory: r.by_category };
+  }
+
+  const archive = (db: Pick<Pool, "query">, id: string | number, reason: string) =>
+    db.query(`UPDATE memories SET archived_at = now(), archive_reason = $2, updated_at = now()
+               WHERE id = $1 AND archived_at IS NULL`, [id, reason]);
+
+  ui.get("/", (c) => c.redirect("/app/memories"));
+
+  // ---- all memories
+  ui.get("/memories", async (c) => {
+    const q = c.req.query();
+    const f: ListFilters = {
+      q: (q.q ?? "").trim().slice(0, 200),
+      category: CATEGORIES.includes(q.category as never) ? q.category : "",
+      provenance: q.provenance === "stated" || q.provenance === "inferred" ? q.provenance : "",
+      source: (q.source ?? "").slice(0, 40),
+      importance: /^[1-5]$/.test(q.importance ?? "") ? q.importance : "",
+      sort: q.sort === "importance" || q.sort === "title" ? q.sort : "",
+      limit: Math.min(Math.max(Number(q.limit) || 50, 50), 500),
+    };
+    const params: unknown[] = [];
+    const where = ["archived_at IS NULL"];
+    const add = (sql: string, v: unknown) => { params.push(v); where.push(sql.replace("?", `$${params.length}`)); };
+    if (f.q) {
+      params.push(f.q);
+      const n = params.length;
+      where.push(`(search @@ websearch_to_tsquery('english', $${n}) OR title ILIKE '%' || $${n} || '%'
+                  OR content ILIKE '%' || $${n} || '%' OR tags_text(tags) ILIKE '%' || $${n} || '%')`);
+    }
+    if (f.category) add("category = ?", f.category);
+    if (f.provenance) add("provenance = ?", f.provenance);
+    if (f.source) add("source = ?", f.source);
+    if (f.importance) add("importance >= ?", Number(f.importance));
+    const order =
+      f.sort === "importance" ? "importance DESC, updated_at DESC"
+      : f.sort === "title" ? "lower(coalesce(title, content))"
+      : f.q ? "ts_rank(search, websearch_to_tsquery('english', $1)) DESC, updated_at DESC"
+      : "updated_at DESC";
+    params.push(f.limit);
+    const [{ rows }, { rows: sources }, k] = await Promise.all([
+      pool.query<Memory & { matched: number }>(
+        `SELECT ${COLS}, count(*) OVER ()::int AS matched FROM memories
+          WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT $${params.length}`, params),
+      pool.query<{ source: string }>(`SELECT DISTINCT source FROM memories WHERE archived_at IS NULL ORDER BY 1`),
+      counts(),
+    ]);
+    const saved = q.archived ? "Memory archived. Restore it any time from Archive." : undefined;
+    return c.html(memoriesView(c.get("nonce"), k, {
+      rows, f, sources: sources.map((s) => s.source), matched: rows[0]?.matched ?? 0, saved,
+    }));
+  });
+
+  // ---- create and edit
+  function readForm(body: Record<string, unknown>) {
+    const title = str(body.title).trim();
+    const content = str(body.content).trim();
+    const category = str(body.category);
+    const provenance = str(body.provenance);
+    const importance = Number(body.importance);
+    const tags = [...new Set(str(body.tags).split(",").map((t) => t.trim().toLowerCase()).filter(Boolean))];
+    let error: string | undefined;
+    if (title.length < 2 || title.length > 60) error = "Give it a title of 2 to 60 characters.";
+    else if (content.length < 3 || content.length > 4000) error = "The memory needs 3 to 4,000 characters.";
+    else if (!CATEGORIES.includes(category as never)) error = "Pick a category.";
+    else if (provenance !== "stated" && provenance !== "inferred") error = "Pick stated or inferred.";
+    else if (!(importance >= 1 && importance <= 5 && Number.isInteger(importance))) error = "Pick an importance from 1 to 5.";
+    else if (tags.length > 10 || tags.some((t) => t.length > 40)) error = "Use up to 10 tags, each under 40 characters.";
+    return { error, m: { title, content, category, provenance: provenance as Memory["provenance"], importance, tags } };
+  }
+
+  ui.get("/memories/new", async (c) =>
+    c.html(editorView(c.get("nonce"), await counts(), { m: { content: "", provenance: "stated", importance: 3 } })));
+
+  ui.post("/memories", async (c) => {
+    const { error, m } = readForm(await c.req.parseBody());
+    if (error) return c.html(editorView(c.get("nonce"), await counts(), { m, error }), 400);
+    const { rows } = await pool.query<{ id: string }>(
+      `INSERT INTO memories (title, content, category, provenance, importance, tags, source)
+       VALUES ($1, $2, $3, $4, $5, $6, 'web-ui') RETURNING id`,
+      [m.title, m.content, m.category, m.provenance, m.importance, m.tags]);
+    return c.redirect(`/app/memories/${rows[0].id}?saved=1`, 303);
+  });
+
+  ui.get("/memories/:id{[0-9]+}", async (c) => {
+    const [{ rows }, k] = await Promise.all([
+      pool.query<Memory>(`SELECT ${COLS} FROM memories WHERE id = $1 AND archived_at IS NULL`, [c.req.param("id")]),
+      counts(),
+    ]);
+    if (!rows[0]) return c.html(notFoundView(c.get("nonce"), k), 404);
+    return c.html(editorView(c.get("nonce"), k, { m: rows[0], saved: c.req.query("saved") === "1" }));
+  });
+
+  ui.post("/memories/:id{[0-9]+}", async (c) => {
+    const id = c.req.param("id");
+    const { error, m } = readForm(await c.req.parseBody());
+    if (error) {
+      const { rows } = await pool.query<Memory>(`SELECT ${COLS} FROM memories WHERE id = $1`, [id]);
+      return c.html(editorView(c.get("nonce"), await counts(), { m: { ...rows[0], ...m }, error }), 400);
+    }
+    const { rowCount } = await pool.query(
+      `UPDATE memories SET title = $2, content = $3, category = $4, provenance = $5, importance = $6, tags = $7, updated_at = now()
+        WHERE id = $1 AND archived_at IS NULL`,
+      [id, m.title, m.content, m.category, m.provenance, m.importance, m.tags]);
+    if (!rowCount) return c.html(notFoundView(c.get("nonce"), await counts()), 404);
+    return c.redirect(`/app/memories/${id}?saved=1`, 303);
+  });
+
+  ui.post("/memories/:id{[0-9]+}/archive", async (c) => {
+    await archive(pool, c.req.param("id"), "You archived it in the web UI.");
+    return c.redirect("/app/memories?archived=1", 303);
+  });
+
+  // ---- archive
+  ui.get("/archive", async (c) => {
+    const q = (c.req.query("q") ?? "").trim().slice(0, 200);
+    const [{ rows }, k] = await Promise.all([
+      pool.query<Memory>(
+        `SELECT ${COLS} FROM memories WHERE archived_at IS NOT NULL
+            AND ($1 = '' OR title ILIKE '%' || $1 || '%' OR content ILIKE '%' || $1 || '%')
+          ORDER BY archived_at DESC LIMIT 200`, [q]),
+      counts(),
+    ]);
+    const restored = c.req.query("restored") === "1";
+    return c.html(archiveView(c.get("nonce"), k, { rows, q, restored }));
+  });
+
+  ui.post("/archive/:id{[0-9]+}/restore", async (c) => {
+    await pool.query(
+      `UPDATE memories SET archived_at = NULL, archive_reason = NULL, updated_at = now() WHERE id = $1`,
+      [c.req.param("id")]);
+    return c.redirect("/app/archive?restored=1", 303);
+  });
+
+  // ---- review queue
+  const DONE: Record<string, string> = {
+    keep_existing: "Kept the first one. The newer one is archived.",
+    use_newer: "Used the newer one. The first one is archived.",
+    keep_both: "Kept both.",
+    merged: "Merged into one memory. The newer one is archived.",
+  };
+
+  ui.get("/review", async (c) => {
+    const tab = c.req.query("tab") === "settled" ? "settled" : "open";
+    const [{ rows: open }, { rows: settled }, k] = await Promise.all([
+      pool.query<{ id: string; existing_id: string; newer_id: string; reason: string | null; created_at: Date }>(
+        `SELECT c.id, c.existing_id, c.newer_id, c.reason, c.created_at FROM conflicts c
+           JOIN memories a ON a.id = c.existing_id AND a.archived_at IS NULL
+           JOIN memories b ON b.id = c.newer_id    AND b.archived_at IS NULL
+          WHERE c.resolved_at IS NULL ORDER BY c.created_at LIMIT 100`),
+      pool.query<Settled>(
+        `SELECT c.id, coalesce(a.title, left(a.content, 48)) AS title, c.resolution, c.resolved_by, c.resolved_at
+           FROM conflicts c JOIN memories a ON a.id = c.existing_id
+          WHERE c.resolved_at IS NOT NULL ORDER BY c.resolved_at DESC LIMIT 50`),
+      counts(),
+    ]);
+    const ids = open.flatMap((o) => [o.existing_id, o.newer_id]);
+    const { rows: mems } = ids.length
+      ? await pool.query<Memory>(`SELECT ${COLS} FROM memories WHERE id = ANY($1::bigint[])`, [ids])
+      : { rows: [] as Memory[] };
+    const byId = new Map(mems.map((m) => [String(m.id), m]));
+    const conflicts: Conflict[] = open.map((o) => ({
+      id: String(o.id), reason: o.reason, created_at: o.created_at,
+      existing: byId.get(String(o.existing_id))!, newer: byId.get(String(o.newer_id))!,
+    }));
+    const current = conflicts.find((x) => x.id === c.req.query("id")) ?? conflicts[0] ?? null;
+    return c.html(reviewView(c.get("nonce"), k, {
+      tab, open: conflicts, current, settled, done: DONE[c.req.query("done") ?? ""],
+    }));
+  });
+
+  ui.post("/review/:id{[0-9]+}", async (c) => {
+    const body = await c.req.parseBody();
+    const action = str(body.action);
+    const merged = str(body.content).trim();
+    if (!(action in DONE) || (action === "merged" && (merged.length < 3 || merged.length > 4000)))
+      return c.redirect("/app/review", 303);
+
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      const { rows } = await db.query<{ existing_id: string; newer_id: string }>(
+        `SELECT existing_id, newer_id FROM conflicts WHERE id = $1 AND resolved_at IS NULL FOR UPDATE`,
+        [c.req.param("id")]);
+      if (rows[0]) {
+        const { existing_id: a, newer_id: b } = rows[0];
+        if (action === "keep_existing") await archive(db, b, `Lost a conflict with #${a}. You kept the other one.`);
+        if (action === "use_newer") {
+          await archive(db, a, `Replaced by #${b}, which you chose in Review.`);
+          await db.query(`UPDATE memories SET provenance = 'stated', updated_at = now() WHERE id = $1`, [b]);   // you confirmed it
+        }
+        if (action === "merged") {
+          await db.query(`UPDATE memories SET content = $2, provenance = 'stated', updated_at = now() WHERE id = $1`, [a, merged]);
+          await archive(db, b, `Merged into #${a}.`);
+        }
+        await db.query(
+          `UPDATE conflicts SET resolved_at = now(), resolved_by = 'you', resolution = $2 WHERE id = $1`,
+          [c.req.param("id"), action]);
+      }
+      await db.query("COMMIT");
+    } catch (e) {
+      await db.query("ROLLBACK");
+      throw e;
+    } finally {
+      db.release();
+    }
+    return c.redirect(`/app/review?done=${action}`, 303);
+  });
+
+  return ui;
+}

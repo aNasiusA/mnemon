@@ -6,6 +6,7 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { attachDatabasePool } from "@neon/functions";
+import { createUi } from "./ui/index.ts";
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
 attachDatabasePool(pool);
@@ -256,7 +257,8 @@ function authorized(req: Request): boolean {
 
 const app = new Hono();
 
-app.get("/", (c) => c.text("Mnemon MCP server. Connect MCP clients to /mcp."));
+app.get("/", (c) => c.text("Mnemon MCP server. Connect MCP clients to /mcp. The web UI is at /app."));
+app.route("/app", createUi(pool));
 
 app.on(["GET", "DELETE"], "/mcp", (c) =>
   c.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, 405, { Allow: "POST" }),
