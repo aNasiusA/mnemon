@@ -258,7 +258,7 @@ function authorized(req: Request): boolean {
 const app = new Hono();
 
 app.get("/", (c) => c.text("Mnemon MCP server. Connect MCP clients to /mcp. The web UI is at /app."));
-app.route("/app", createUi(pool));
+app.route("/app", createUi(pool, { authorized }));
 
 app.on(["GET", "DELETE"], "/mcp", (c) =>
   c.json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null }, 405, { Allow: "POST" }),

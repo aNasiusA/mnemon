@@ -234,7 +234,7 @@ export function loginView(nonce: string, opts: { error?: string; off?: boolean; 
     <div><h1>Sign in to Mnemon</h1><p class="sub">Your long-term memory, in one place.</p></div>
   </div>
   ${opts.off
-    ? html`<div class="error">The web UI is off. Add <code>UI_PASSWORD</code> (12 or more characters) to <code>.env.local</code>, then run <code>npm run deploy</code>.</div>`
+    ? html`<div class="error">The web UI is off until it has a password. Run <code>mnemon ui password</code> in a terminal, or add <code>UI_PASSWORD</code> (12 or more characters) to <code>.env.local</code> and run <code>npm run deploy</code>.</div>`
     : html`<form method="post" action="/app/login">
     ${opts.error ? html`<div class="error" role="alert">${opts.error}</div>` : ""}
     <input type="hidden" name="next" value="${opts.next ?? ""}">

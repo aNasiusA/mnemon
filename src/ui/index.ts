@@ -1,6 +1,7 @@
 // The web UI at /app: browse, search, edit, archive and restore memories, and settle conflicts.
 // It has its own password (UI_PASSWORD), separate from the API key the AI tools use.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { promisify } from "node:util";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Pool } from "pg";
@@ -15,31 +16,54 @@ const HOUR = 3600;
 
 type Env = { Variables: { nonce: string } };
 
-// ---- sessions: a signed expiry time in an HttpOnly cookie. Changing UI_PASSWORD or the API key signs everyone out.
-function uiKey(): Buffer | null {
-  const pw = process.env.UI_PASSWORD;
-  if (!pw || pw.length < 12) return null;
-  return createHash("sha256").update(`mnemon-ui\0${pw}\0${process.env.MEMORY_API_KEY ?? ""}`).digest();
-}
-const sign = (key: Buffer, exp: number) => createHmac("sha256", key).update(String(exp)).digest("base64url");
+// ---- the password: one set with `mnemon ui password` (stored hashed in the settings table) wins over UI_PASSWORD.
+type Secret = { kind: "hash" | "env"; value: string };
+const scryptAsync = promisify(scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 const same = (a: string, b: string) => {
   const x = createHash("sha256").update(a).digest(), y = createHash("sha256").update(b).digest();
   return timingSafeEqual(x, y);
 };
 
-function signedIn(c: Context): boolean {
-  const key = uiKey();
+export async function hashPassword(pw: string) {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString("base64url")}$${(await scryptAsync(pw, salt, 32)).toString("base64url")}`;
+}
+async function checkPassword(pw: string, secret: Secret) {
+  if (secret.kind === "env") return same(pw, secret.value);
+  const [, salt, hash] = secret.value.split("$");
+  const got = await scryptAsync(pw, Buffer.from(salt, "base64url"), 32);
+  return timingSafeEqual(got, Buffer.from(hash, "base64url"));
+}
+
+// ---- sessions: a signed expiry time in an HttpOnly cookie. Changing the password or the API key signs everyone out.
+const keyFor = (secret: Secret) =>
+  createHash("sha256").update(`mnemon-ui\0${secret.value}\0${process.env.MEMORY_API_KEY ?? ""}`).digest();
+const sign = (key: Buffer, exp: number) => createHmac("sha256", key).update(String(exp)).digest("base64url");
+
+function sessionOk(c: Context, secret: Secret | null): boolean {
   const [exp, sig] = (getCookie(c, COOKIE) ?? "").split(".");
-  if (!key || !exp || !sig || Number(exp) < Date.now() / 1000) return false;
-  return same(sig, sign(key, Number(exp)));
+  if (!secret || !exp || !sig || Number(exp) < Date.now() / 1000) return false;
+  return same(sig, sign(keyFor(secret), Number(exp)));
 }
 
 const isHttps = (c: Context) => (c.req.header("x-forwarded-proto") ?? new URL(c.req.url).protocol.replace(":", "")) === "https";
 const safeNext = (p: unknown) => (typeof p === "string" && p.startsWith("/app/") && !p.startsWith("//") ? p : "/app/memories");
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
-export function createUi(pool: Pool) {
+export function createUi(pool: Pool, opts: { authorized: (req: Request) => boolean }) {
   const ui = new Hono<Env>();
+
+  async function secret(): Promise<Secret | null> {
+    try {
+      const { rows } = await pool.query<{ value: string }>(`SELECT value FROM settings WHERE key = 'ui_password'`);
+      if (rows[0]) return { kind: "hash", value: rows[0].value };
+    } catch (e) {
+      if ((e as { code?: string }).code !== "42P01") throw e;   // no settings table yet: fall back to UI_PASSWORD
+    }
+    const pw = process.env.UI_PASSWORD;
+    return pw && pw.length >= 12 ? { kind: "env", value: pw } : null;
+  }
+  const signedIn = async (c: Context) => sessionOk(c, await secret());
 
   // Headers for every UI page: no framing, no caching, scripts only with this request's nonce.
   ui.use("*", async (c, next) => {
@@ -54,6 +78,24 @@ export function createUi(pool: Pool) {
     c.header("Cache-Control", "no-store");
   });
 
+  // ---- `mnemon ui password`: set a new web UI password with the API key. Signs everyone out.
+  ui.post("/api/password", async (c) => {
+    if (!opts.authorized(c.req.raw)) return c.json({ error: "Unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { password?: unknown };
+    const pw = typeof body.password === "string" ? body.password : "";
+    if (pw.length < 12 || pw.length > 200) return c.json({ error: "The password needs 12 to 200 characters." }, 400);
+    try {
+      await pool.query(
+        `INSERT INTO settings (key, value) VALUES ('ui_password', $1)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [await hashPassword(pw)]);
+    } catch (e) {
+      if ((e as { code?: string }).code === "42P01")
+        return c.json({ error: "Your database needs an upgrade first: run npm run setup-db in your Mnemon folder." }, 409);
+      throw e;
+    }
+    return c.json({ ok: true });
+  });
+
   // Forms only from this site (cookies are SameSite=Lax too).
   ui.use("*", async (c, next) => {
     if (c.req.method === "POST") {
@@ -65,16 +107,18 @@ export function createUi(pool: Pool) {
   });
 
   // ---- sign in and out
-  ui.get("/login", (c) => {
-    if (signedIn(c)) return c.redirect("/app/memories");
-    return c.html(loginView(c.get("nonce"), { off: !uiKey(), next: c.req.query("next") }));
+  ui.get("/login", async (c) => {
+    const s = await secret();
+    if (sessionOk(c, s)) return c.redirect("/app/memories");
+    return c.html(loginView(c.get("nonce"), { off: !s, next: c.req.query("next") }));
   });
 
   ui.post("/login", async (c) => {
-    const key = uiKey();
+    const s = await secret();
     const body = await c.req.parseBody();
-    if (!key) return c.html(loginView(c.get("nonce"), { off: true }), 503);
-    if (!same(str(body.password), process.env.UI_PASSWORD!)) {
+    if (!s) return c.html(loginView(c.get("nonce"), { off: true }), 503);
+    const key = keyFor(s);
+    if (!(await checkPassword(str(body.password), s))) {
       await new Promise((r) => setTimeout(r, 600));   // slow down guessing
       return c.html(loginView(c.get("nonce"), { error: "That password isn't right.", next: str(body.next) }), 401);
     }
@@ -94,7 +138,7 @@ export function createUi(pool: Pool) {
 
   // Everything below needs a session.
   ui.use("*", async (c, next) => {
-    if (signedIn(c)) return next();
+    if (await signedIn(c)) return next();
     if (c.req.method === "GET") return c.redirect(`/app/login?next=${encodeURIComponent(new URL(c.req.url).pathname)}`);
     return c.text("Signed out. Sign in again.", 401);
   });

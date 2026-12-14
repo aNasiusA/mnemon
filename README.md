@@ -181,13 +181,15 @@ Memory categories: `user` (who you are), `preference` (how you like things), `fe
 | `mnemon list` | Shows the newest memories. Options: `--category`, `--tag`, `--limit`. |
 | `mnemon profile` | Shows what every AI loads at the start of a chat. |
 | `mnemon forget <id>` | Archives a memory. |
+| `mnemon ui` | Opens the [web UI](#web-ui) in your browser. |
+| `mnemon ui password` | Changes the web UI password (typed hidden, twice). `--password-stdin` reads it from a pipe instead. |
 | `mnemon logout` | Removes the saved key from this computer. |
 
 Tools for `connect`: `vscode` (or `copilot`), `cursor`, `windsurf`, `claude-code`, `claude-ai` and `other`. Set `MNEMON_URL` and `MNEMON_KEY` to override the saved login, for example in scripts.
 
 ## Web UI
 
-Your server has a small web app at `/app` (for example `https://<your-function-host>/app`; `npm run connect-info` prints the host). It is off until you set `UI_PASSWORD` in `.env.local` and run `npm run deploy`.
+Your server has a small web app at `/app`. Run `mnemon ui` to open it in your browser. It is off until it has a password: run `mnemon ui password`, or set `UI_PASSWORD` in `.env.local` and run `npm run deploy`.
 
 | Screen | What you can do |
 |---|---|
@@ -196,7 +198,7 @@ Your server has a small web app at `/app` (for example `https://<your-function-h
 | **Review** | Settle conflicts: keep the first memory, use the newer one, keep both, or edit them into one. The one you don't keep is archived. |
 | **Archive** | See why each memory was archived and restore it. |
 
-The web UI has its own password, separate from the API key your AI tools use. Sessions last 12 hours, or 30 days if you tick "Keep me signed in". Changing `UI_PASSWORD` or rotating the API key signs everyone out.
+The web UI has its own password, separate from the API key your AI tools use. `mnemon ui password` changes it from any computer where the CLI is logged in, with no redeploy. It is stored as a scrypt hash in your database and from then on is used instead of `UI_PASSWORD`. Sessions last 12 hours, or 30 days if you tick "Keep me signed in". Changing the password or rotating the API key signs everyone out.
 
 Every memory has a provenance: `stated` (you said it) or `inferred` (an AI worked it out). When you upgrade, `npm run setup-db` marks existing feedback, preferences and importance-5 memories as stated and the rest as inferred. Fix any that are wrong in the web UI.
 
@@ -314,7 +316,7 @@ What it can't do is match meaning without shared words: "what do I drink in the 
 - **Rotate the key** if it leaks, for example on a screen recording. See [Rotating your key](#rotating-your-key).
 - **Never store secrets.** The server tells AIs not to save passwords or API keys, but they can make mistakes, so review your memories now and then (Obsidian or Notion makes this easy).
 - **Nothing is destroyed by tools:** `forget` archives. To permanently delete archived memories, run `DELETE FROM memories WHERE archived_at IS NOT NULL;` yourself.
-- **The web UI** uses its own password (`UI_PASSWORD`, 12+ characters) and an HttpOnly, signed session cookie. Its forms only accept requests from your own server, and its pages can't be framed or cached.
+- **The web UI** uses its own password (12+ characters, set with `mnemon ui password` and stored as a scrypt hash, or `UI_PASSWORD`) and an HttpOnly, signed session cookie. Changing it needs your API key. Its forms only accept requests from your own server, and its pages can't be framed or cached.
 - **Least privilege:** the Obsidian and Notion syncs' database login can't delete rows or read other tables. The Notion integration only sees the pages you share with it.
 
 ### Rotating your key

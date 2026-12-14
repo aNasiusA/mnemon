@@ -107,6 +107,18 @@ function copy(text) {
   return false;
 }
 
+// ---------- the web UI (served by your server at /app)
+const serverBase = (cfg) => cfg.url.replace(/\/mcp$/, "/");
+const uiUrl = (cfg) => new URL("app", serverBase(cfg)).toString();
+
+function openInBrowser(url) {
+  const [cmd, args] = process.platform === "darwin" ? ["open", [url]]
+    : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
+    : ["xdg-open", [url]];
+  const r = spawnSync(cmd, args, { stdio: "ignore", windowsHide: true });
+  return !r.error && r.status === 0;
+}
+
 // ---------- client setups
 // VS Code keeps user MCP servers in Copilot's home (~/.copilot/mcp-config.json, "mcpServers"), shared with the
 // Copilot CLI. Older VS Code used <user data>/Code/User/mcp.json ("servers"): only used if that's all there is.
@@ -174,8 +186,8 @@ function findClient(name) {
 }
 
 // ---------- prompts
-async function ask(question, { secret = false } = {}) {
-  if (!process.stdin.isTTY) fail("This needs an interactive terminal. Use --url and --key-stdin instead.");
+async function ask(question, { secret = false, noTty = "Use --url and --key-stdin instead." } = {}) {
+  if (!process.stdin.isTTY) fail(`This needs an interactive terminal. ${noTty}`);
   process.stdout.write(question);
   process.stdin.setRawMode(secret);
   process.stdin.resume();
@@ -343,6 +355,49 @@ const commands = {
     if (!Number.isInteger(id) || id < 1) fail(`Which memory? e.g. ${bold("mnemon forget 42")}`);
     console.log(await tool(readConfig(), "forget", { id }));
   },
+
+  async ui(args, flags) {
+    const cfg = readConfig();
+    if (!args[0]) {
+      const url = uiUrl(cfg);
+      if (openInBrowser(url)) ok(`Opened ${bold(url)} in your browser.`);
+      else console.log(`Open this in your browser: ${bold(url)}`);
+      return;
+    }
+    if (!["password", "passwd", "change-password"].includes(args[0]))
+      fail(`Unknown command "ui ${args[0]}". Try ${bold("mnemon ui")} or ${bold("mnemon ui password")}.`);
+
+    const noTty = "Pipe the password in with --password-stdin instead.";
+    let pw;
+    if (flags["password-stdin"]) pw = readStdin();
+    else {
+      pw = await ask("New web UI password (hidden): ", { secret: true, noTty });
+      if (pw.length >= 12 && (await ask("Type it again: ", { secret: true, noTty })) !== pw)
+        fail("The two passwords don't match. Nothing changed.");
+    }
+    if (pw.length < 12) fail("Use at least 12 characters. Nothing changed.");
+
+    let res;
+    try {
+      res = await fetch(new URL("app/api/password", serverBase(cfg)), {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${cfg.key}` },
+        body: JSON.stringify({ password: pw }),
+        signal: AbortSignal.timeout(45_000),
+      });
+    } catch (e) {
+      fail(`Couldn't reach ${host(cfg.url)} (${e.cause?.code ?? e.name}). If the server was asleep, try again in a few seconds.`);
+    }
+    const isJson = (res.headers.get("content-type") ?? "").includes("application/json");
+    const body = isJson ? await res.json().catch(() => ({})) : {};
+    if (!isJson && (res.status === 401 || res.status === 404))   // an older server: no such endpoint
+      fail(`Your server doesn't support this yet. In your Mnemon folder run: git pull, npm run setup-db, npm run deploy`);
+    if (!isJson) fail(`Server error (HTTP ${res.status}). If the server was asleep, try again in a few seconds.`);
+    if (res.status === 401) fail(`The server rejected your key. Run ${bold("mnemon login")} with the current key.`);
+    if (!res.ok) fail(body.error ?? `Server error (HTTP ${res.status}).`);
+    ok("Web UI password changed. Anyone signed in has to sign in again.");
+    console.log(dim("  From now on this password is used instead of UI_PASSWORD in .env.local."));
+  },
 };
 
 const HELP = `${bold("mnemon")} ${dim(`v${VERSION}`)}  one long-term memory for all your AI tools
@@ -367,6 +422,10 @@ ${bold("Use your memory")}
   mnemon profile                    what every AI loads at the start of a chat
   mnemon forget <id>                archive a memory (it can be restored)
 
+${bold("Web UI")}
+  mnemon ui                         open the web UI in your browser
+  mnemon ui password                change the web UI password  ${dim("[--password-stdin]")}
+
 ${dim("MNEMON_URL and MNEMON_KEY override the saved login.")}`;
 
 async function main() {
@@ -376,7 +435,7 @@ async function main() {
     options: {
       help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" },
       url: { type: "string" }, "key-stdin": { type: "boolean" }, "from-claude-code": { type: "boolean" }, "from-env-local": { type: "boolean" },
-      copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" },
+      copy: { type: "boolean", short: "c" }, "show-key": { type: "boolean" }, "password-stdin": { type: "boolean" },
       title: { type: "string" }, category: { type: "string" }, tags: { type: "string" }, tag: { type: "string" },
       importance: { type: "string" }, limit: { type: "string" },
     },
