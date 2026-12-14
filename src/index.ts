@@ -12,6 +12,8 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 });
 attachDatabasePool(pool);
 
 const CATEGORIES = ["user", "preference", "feedback", "project", "reference", "fact"] as const;
+// Tags are searched, so synonyms in them let a search find a memory without sharing its words.
+const TAGS_HINT = "Lowercase topics plus 2-4 search words the text lacks, e.g. ['fitness','workout','gym'].";
 const COLS = "id, title, content, category, tags, source, importance, created_at, updated_at";
 
 type Row = {
@@ -36,8 +38,9 @@ const list = (rows: Row[], empty: string) => text(rows.length ? rows.map(fmt).jo
 const pointers = (rows: Row[], empty: string) =>
   text(rows.length ? rows.map(pointer).join("\n") + "\n\nCall get_memory with the ids you need to read them in full." : empty);
 
-// Full-text search first; fall back to fuzzy (trigram) matching so typos and partial words still hit.
-async function search(query: string, opts: { category?: string; tags?: string[]; limit: number }) {
+// Full-text search first; fall back to fuzzy (trigram) matching so typos and partial words still hit
+// (unless fuzzy is false).
+async function search(query: string, opts: { category?: string; tags?: string[]; limit: number; fuzzy?: boolean }) {
   const params: unknown[] = [query, opts.limit];
   let filter = "archived_at IS NULL";
   if (opts.category) { params.push(opts.category); filter += ` AND category = $${params.length}`; }
@@ -55,7 +58,7 @@ async function search(query: string, opts: { category?: string; tags?: string[];
       LIMIT $2`,
     params,
   );
-  if (rows.length) return rows;
+  if (rows.length || opts.fuzzy === false) return rows;
 
   // Nothing matched as a phrase: score each word on its own, fuzzily, so one typo or one
   // matching word is enough ("cofee order" still finds "...flat white coffee...").
@@ -74,6 +77,23 @@ async function search(query: string, opts: { category?: string; tags?: string[];
     params,
   );
   return loose;
+}
+
+// Search by meaning without an embedding API: the AI calling recall passes other phrasings and synonyms,
+// each is searched, and the best score per memory wins. Fuzzy matching only runs if no phrasing matched,
+// so one typo-tolerant guess can't crowd out real matches.
+async function searchAll(queries: string[], opts: { category?: string; tags?: string[]; limit: number }) {
+  const merge = (lists: Row[][]) => {
+    const best = new Map<string, Row>();
+    for (const r of lists.flat()) if ((best.get(r.id)?.score ?? -1) < (r.score ?? 0)) best.set(r.id, r);
+    const ranked = [...best.values()].sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+    // Drop weak tail matches (e.g. "git" inside "digital"): anything under 40% of the best score.
+    const floor = (ranked[0]?.score ?? 0) * 0.4;
+    return ranked.filter((r) => (r.score ?? 0) >= floor).slice(0, opts.limit);
+  };
+  const strict = merge(await Promise.all(queries.map((q) => search(q, { ...opts, fuzzy: false }))));
+  if (strict.length) return strict;
+  return merge(await Promise.all(queries.map((q) => search(q, opts))));
 }
 
 // get_profile is loaded into every chat, so it only sends in full what every chat needs:
@@ -188,18 +208,20 @@ function createServer() {
       title: "Recall memories",
       description:
         "Search the user's long-term memory. Call this BEFORE answering anything about the user, their work, projects, people, finances, plans or past decisions, instead of guessing or asking them to repeat themselves. " +
-        "Use short keyword queries (e.g. 'coffee order', 'thesis deadline'); try 2-3 phrasings if the first finds nothing. " +
+        "Use short keyword queries (e.g. 'coffee order'); matching is by words, not meaning, so put synonyms in `alternatives`. " +
         "Returns one-line pointers (id, title, start of the text); call get_memory for the ones that matter.",
       inputSchema: {
         query: z.string().min(1).describe("What to look for."),
+        alternatives: z.array(z.string().min(1)).max(4).optional()
+          .describe("Other phrasings, e.g. ['fitness','gym'] for 'workout plan'."),
         category: z.enum(CATEGORIES).optional().describe("Only this category."),
         tags: z.array(z.string()).optional().describe("Only memories with at least one of these tags."),
         limit: z.number().int().min(1).max(50).default(10),
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ query, category, tags, limit }) =>
-      pointers(await search(query, { category, tags, limit }), `Nothing found for "${query}".`),
+    async ({ query, alternatives, category, tags, limit }) =>
+      pointers(await searchAll([query, ...(alternatives ?? [])], { category, tags, limit }), `Nothing found for "${query}".`),
   );
 
   server.registerTool(
@@ -235,7 +257,8 @@ function createServer() {
         title: z.string().min(2).max(60).describe("Short note title, 2-6 words, e.g. 'Git workflow' or 'Drop'. Shown as the note name in the user's Obsidian vault."),
         content: z.string().min(3).max(4000),
         category: z.enum(CATEGORIES).default("fact"),
-        tags: z.array(z.string().max(40)).max(10).default([]).describe("Short lowercase topic tags, e.g. ['work','design']."),
+        tags: z.array(z.string().max(40)).max(10).default([])
+          .describe(TAGS_HINT),
         importance: z.number().int().min(1).max(5).default(3).describe("5 = core to who they are; 1 = trivia."),
         source: z.string().max(40).describe("Which AI tool is saving this, e.g. 'claude-code'."),
         provenance: z.enum(["stated", "inferred"]).default("inferred")
@@ -269,7 +292,7 @@ function createServer() {
         title: z.string().min(2).max(60).optional(),
         content: z.string().min(3).max(4000).optional(),
         category: z.enum(CATEGORIES).optional(),
-        tags: z.array(z.string().max(40)).max(10).optional(),
+        tags: z.array(z.string().max(40)).max(10).optional().describe("Replaces all tags; as in remember."),
         importance: z.number().int().min(1).max(5).optional(),
         source: z.string().max(40).optional().describe("The tool making the change."),
         provenance: z.enum(["stated", "inferred"]).optional()
